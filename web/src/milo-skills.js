@@ -81,7 +81,7 @@ function chooseNamedSkill(catalog,text){
   for(const alias of new Set([s.title,s.id,...(s.keywords||[])])){
    const key=String(alias||'').normalize('NFKC').toLowerCase().trim();
    if(!key)continue;
-   const escaped=key.replace(/[.*+?^$(){}|[\]\\]/g,'\\function chooseSkill(catalog,prompt,explicit='',documentText=''){');
+   const escaped=key.replace(/[.*+?^$(){}|[\]\\]/g,'\\$&');
    const pattern=new RegExp(escaped+'\\s*["”’「」]?\\s*(?:ai\\s*)?(?:스킬|skill)(?![a-z])','g');
    for(const match of text.matchAll(pattern)){
     const rest=text.slice(match.index+match[0].length);
