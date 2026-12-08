@@ -303,36 +303,43 @@ export function installMiloSuite({paper,toast,markDirty,openModal,convertToDocxC
   }))
  }
  function pdfImport(){
-  const host=modal('PDF 양식 텍스트 인식','텍스트 PDF는 문장을 추출해 새 DOCX 편집 초안으로 가져올 수 있습니다. 스캔 PDF OCR 및 원본 표 병합 완전 복원은 아직 지원하지 않습니다.')
+  const host=modal('PDF 양식 인식','PDF의 문단·제목·작성요령과 인식 가능한 격자 표를 편집 초안으로 가져옵니다. 복잡한 표, 스캔 PDF와 원본 페이지의 완전 복원은 지원하지 않습니다.')
   const input=el('input');input.type='file';input.accept='.pdf,application/pdf'
   const status=el('p','','30페이지·12MB 이하 PDF를 선택하세요.')
   const list=el('div','milo-list')
-  const confirm=button('추출한 텍스트를 문서에 추가',()=>{},'milo-primary');confirm.disabled=true
-  let pages=[]
+  const confirm=button('인식한 양식을 문서에 추가',()=>{},'milo-primary');confirm.disabled=true
+  let pages=[],sequence=0
+  function renderBlock(parent,b){
+   if(b.type==='table'){
+    const table=el('table');table.style.borderCollapse='collapse';table.style.width='100%';
+    const body=el('tbody');for(const cells of b.rows){const row=el('tr');for(const c of cells){const td=el('td');td.rowSpan=c.rowspan;td.colSpan=c.colspan;td.style.border='1px solid #888';td.style.padding='5px';for(const line of c.text.split('\n'))td.append(el('p','',line));row.append(td)}body.append(row)}table.append(body);parent.append(table);return
+   }
+   if(b.type==='guidance'){
+    const box=el('div');box.dataset.pdfGuidance='true';box.dataset.pdfSection=b.section||'';box.style.border='1px solid #b88';box.style.backgroundColor='#f9eeee';box.style.padding='6px';
+    for(const item of b.blocks){if(item.type==='table'){renderBlock(box,item)}else box.append(el('p','',item.text))}
+    parent.append(box);return
+   }
+   const node=el(b.type==='heading'?'h3':'p','',b.text);if(b.section)node.dataset.pdfSection=b.section;parent.append(node)
+  }
   input.onchange=async()=>{
-   confirm.disabled=true;status.textContent='PDF 텍스트 추출 중…'
+   const current=++sequence;pages=[];list.replaceChildren();confirm.disabled=true;status.textContent='PDF 페이지·표·작성요령 분석 중…'
    try{
-    pages=await extractTextPdf(input.files?.[0])
-    list.replaceChildren()
-    for(const page of pages.slice(0,30)){
-     const row=el('article','milo-list-item')
-     row.append(el('strong','','페이지 '+page.page),el('p','',short(page.text,700)))
-     list.append(row)
+    const result=await extractTextPdf(input.files?.[0]);if(current!==sequence)return;pages=result
+    for(const page of pages){
+     const row=el('article','milo-list-item'),info=el('div');info.append(el('strong','','페이지 '+page.page+' · 표 '+page.tableCount+'개 · 작성요령 '+page.blocks.filter(b=>b.type==='guidance').length+'개'))
+     const preview=el('p','',short(page.text,850));preview.style.whiteSpace='pre-wrap';info.append(preview);row.append(info);list.append(row)
     }
-    status.textContent=pages.length+'페이지 텍스트 인식 완료 · 레이아웃은 텍스트 초안으로 구성'
+    const count=pages.reduce((n,p)=>n+p.blocks.filter(b=>b.type==='guidance').length,0)
+    status.textContent=pages.length+'페이지 인식 · 표 '+pages.reduce((n,p)=>n+p.tableCount,0)+'개 · 작성요령 '+count+'개 · 복잡한 표는 텍스트로 남을 수 있습니다. 원본과 대조하세요.'
     confirm.disabled=false
-   }catch(e){status.textContent=e.message}
+   }catch(e){if(current===sequence)status.textContent=e.message}
   }
   confirm.onclick=()=>{
    if(!pages.length||!convertToDocxCopy('pdf'))return
-   const header=el('h2','','PDF 텍스트 추출 초안')
-   paper.append(header)
-   for(const page of pages){
-    const h=el('h3','','페이지 '+page.page)
-    const p=el('p','',page.text);paper.append(h,p)
-   }
+   const header=el('h2','','PDF 양식 인식 초안');paper.append(header)
+   for(const page of pages){const h=el('h3','','페이지 '+page.page);paper.append(h);for(const block of page.blocks)renderBlock(paper,block)}
    markDirty();document.querySelector('#modal')?.close()
-   toast('PDF 텍스트를 추가했습니다. DOCX로 저장 후 서식을 확인하세요.')
+   toast('PDF 양식을 추가했습니다. 작성요령과 표를 원본과 대조한 뒤 저장하세요.')
   }
   host.append(input,status,list,confirm)
  }
