@@ -190,7 +190,7 @@ export async function savePersonalPrompt(entry){
 export async function listPersonalPrompts(){
  const uid=requireUser(),q=modules.fs.query(modules.fs.collection(db,'users',uid,'miloPrompts'),modules.fs.orderBy('updatedAt','desc'),modules.fs.limit(500))
  const snap=await modules.fs.getDocs(q);checkUser(uid)
- return snap.docs.map(d=>({id:d.id,...d.data(),guide:'내 저장 프롬프트'}))
+ return snap.docs.filter(d=>d.data().category!=='milo-skill-v1').map(d=>({id:d.id,...d.data(),guide:'내 저장 프롬프트'}))
 }
 export async function readNotices(){
  requireUser();const q=modules.fs.query(modules.fs.collection(db,'miloBizinfoNotices'),modules.fs.orderBy('updatedAt','desc'),modules.fs.limit(500))
@@ -267,3 +267,20 @@ export async function readChat(id){
  const col=modules.fs.collection(db,'users',uid,'aiConversations',id,'messages'),snap=await modules.fs.getDocs(modules.fs.query(col,modules.fs.orderBy('sequence','asc')));checkUser(uid)
  return snap.docs.map(d=>({id:d.id,...d.data()}))
 }
+
+ // Use the existing owner-only catalog with a reserved category, separate from prompts.
+ export async function listSkillRecords(){
+  const uid=requireUser(),col=modules.fs.collection(db,'users',uid,'miloPrompts')
+  const snap=await modules.fs.getDocs(modules.fs.query(col,modules.fs.where('category','==','milo-skill-v1'),modules.fs.limit(100)));checkUser(uid)
+  return snap.docs.flatMap(d=>{try{return [JSON.parse(d.data().text)]}catch{return []}})
+ }
+ export async function saveSkillRecord(record){
+  const uid=requireUser(),id=await catalogId('milo-skill-v1:'+record.id),title=String(record.title||'AI 스킬').slice(0,80),text=JSON.stringify(record)
+  if(text.length>5000)throw Error('스킬 지침이 너무 깁니다.');checkUser(uid)
+  await modules.fs.setDoc(modules.fs.doc(db,'users',uid,'miloPrompts',id),{title,text,category:'milo-skill-v1',updatedAt:modules.fs.serverTimestamp()});checkUser(uid)
+ }
+ export async function deleteSkillRecord(skillId){
+  if(!/^custom-[a-z0-9-]{5,80}$/.test(skillId))throw Error('기본 스킬은 삭제할 수 없습니다.')
+  const uid=requireUser(),id=await catalogId('milo-skill-v1:'+skillId);checkUser(uid)
+  await modules.fs.deleteDoc(modules.fs.doc(db,'users',uid,'miloPrompts',id));checkUser(uid)
+ }

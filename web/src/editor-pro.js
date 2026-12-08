@@ -32,7 +32,7 @@ const ribbon = {
   '마일로 적용': [
     ['이미지 갤러리','miloGallery'],['프롬프트','miloPrompts'],['AI 추천','miloRecommend'],
     ['문서 번역','miloTranslate'],['문체 변환','miloTone'],['사업공고','miloNotices'],
-    ['기업 프로필','miloProfile'],['PDF 양식 인식','miloPdf']
+    ['기업 프로필','miloProfile'],['PDF 양식 인식','miloPdf'],['AI 스킬','miloSkills']
   ]
 }
 const needsNew = new Set(['today','hr','link','box','font','size','color','highlight','lineHeight','right','justify','heading','bullets','numbers','landscape','portrait','marginNormal','marginNarrow','deleteRow','deleteColumn','splitCell','cellBackground','borderColor','marks','columnWidth','rowHeight','cellPadding','cellVertical','borderWidth','distributeColumns','distributeRows','fitTable','undoTable','redoTable','selectAllCells'])

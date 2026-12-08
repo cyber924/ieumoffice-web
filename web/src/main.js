@@ -18,9 +18,10 @@ import {annotateCoordinates,semanticSnapshot,splitSemanticBatches,isSemanticFill
 import {DESIGN_PRESETS,analyzeDocumentDesign,validateDesignPlan,designPreview,applyDocumentDesign} from './document-design.js'
 import {describeTemplate,verifyTemplate,saveTemplateLocal,loadTemplateLocal} from './template-memory.js'
 import {installMiloSuite} from './milo-suite.js'
+import {installSkills} from './milo-skill-ui.js'
 import {loadProfile,profileContext} from './company-profile.js'
 import {openPackage,savePackage,createDocx,importedModeLimitations,insertTableMarkup,addTableRow,addTableColumn,safeFilename} from './formats.js'
-import {initCloud,isCloudReady,user,token,login,register,logout,saveCloud,listCloud,loadCloud,extractDocumentData,listRevisions,readCloudIndexed,saveTemplateMemory,readTemplateMemory,savePersonalPrompt,listPersonalPrompts,readNotices,readNoticeRefreshTime,saveSharedNotice,recordNoticeRefresh,listSharedTemplates,saveSharedTemplate,deleteSharedTemplate,listTemplateFavorites,setTemplateFavorite,saveChatMessage,listChats,readChat} from './cloud.js'
+import {initCloud,isCloudReady,user,token,login,register,logout,saveCloud,listCloud,loadCloud,extractDocumentData,listRevisions,readCloudIndexed,saveTemplateMemory,readTemplateMemory,savePersonalPrompt,listPersonalPrompts,readNotices,readNoticeRefreshTime,saveSharedNotice,recordNoticeRefresh,listSharedTemplates,saveSharedTemplate,deleteSharedTemplate,listTemplateFavorites,setTemplateFavorite,saveChatMessage,listChats,readChat,listSkillRecords,saveSkillRecord,deleteSkillRecord} from './cloud.js'
 
 const $=id=>document.getElementById(id)
 const paper=$('paper')
@@ -345,7 +346,7 @@ function addMessage(role,msg){
  chatQueue.push({uid,threadId:chatId,id:crypto.randomUUID(),role,text:String(msg),title:fileName(),createdAtMs:Date.now(),sequence:chatSequence})
  updateChatStatus();void flushChats()
 }
-$('newChat').onclick=()=>{if($('aiSend').disabled)return toast('AI 응답이 끝난 후 새 대화를 시작해 주세요.');const unsaved=chatQueue.some(x=>x.uid===user()?.uid);newChatScreen();toast(unsaved?'새 대화가 열렸습니다. 이전 대화 저장 대기분을 재시도해 주세요.':'새 대화를 시작했습니다. 이전 대화는 저장 기록에 남습니다.')}
+$('newChat').onclick=()=>{if($('aiSend').disabled)return toast('AI 응답이 끝난 후 새 대화를 시작해 주세요.');const unsaved=chatQueue.some(x=>x.uid===user()?.uid);newChatScreen();skillController.reset();toast(unsaved?'새 대화가 열렸습니다. 이전 대화 저장 대기분을 재시도해 주세요.':'새 대화를 시작했습니다. 이전 대화는 저장 기록에 남습니다.')}
 $('chatRetry').onclick=()=>void flushChats()
 $('chatHistory').onclick=async()=>{
  if(!user())return toast('대화 기록을 보려면 로그인해 주세요.')
@@ -362,12 +363,17 @@ $('chatHistory').onclick=async()=>{
   }
  }catch(e){if($('chatHistoryList'))$('chatHistoryList').textContent='대화 기록 조회 실패: '+e.message}
 }
+const skillController=installSkills({paper,openModal,toast,getUser:user,listRecords:listSkillRecords,saveRecord:saveSkillRecord,deleteRecord:deleteSkillRecord})
 $('aiForm').onsubmit=async e=>{
   e.preventDefault()
   const prompt=$('aiPrompt').value.trim()
   if(!prompt)return
   const authToken=await token()
   if(!authToken)return toast('AI 기능은 Firebase 로그인 및 서버 API 키 설정 후 사용할 수 있습니다.')
+  if($('aiSend').disabled)return
+  const {skill,payload:activeSkill}=await skillController.prepare(prompt)
+  if($('aiSend').disabled)return
+  const requestFillMode=skill?'strict':fillMode
   const selectedText=recentSelection||''
   // Only explicitly selected, authenticated user's documents become AI context.
   const selectedReferences=referenceSnapshot.slice(0,3)
@@ -378,13 +384,17 @@ $('aiForm').onsubmit=async e=>{
   // semantic cell coordinates and a combined user-approved preview.
   const crossTableRequest=/모든\s*표|표\s*전체|문서\s*전체|전체\s*빈칸|모든\s*빈칸|양식\s*전체/.test(prompt) && paper.querySelectorAll('table').length>1
   const labeledForm=captureLabeledForm(paper)
-  const genericFormMode=Boolean(labeledForm?.recognized && isSemanticFillIntent(prompt))
-  const report=!genericFormMode&&!crossTableRequest&&isReportFillRequest(prompt)?captureBusinessReport(paper):null
+  const sectionBody=Boolean(skill?.id==='government-rd'&&/\b\d+\s*[-–]\s*\d+\b/.test(prompt)&&!/(표|셀|빈칸|기입)/.test(prompt))
+  const newSkillDraft=Boolean(skill&&/새\s*문서|처음부터|본문\s*(?:작성|생성)/.test(prompt)&&!/(기존\s*표|빈칸|셀)/.test(prompt))
+  const forceBody=sectionBody||newSkillDraft
+  const genericFormMode=!forceBody&&Boolean(labeledForm?.recognized && isSemanticFillIntent(prompt))
+  const report=!forceBody&&!genericFormMode&&!crossTableRequest&&isReportFillRequest(prompt)?captureBusinessReport(paper):null
   const reportMode=Boolean(report?.recognized)
-  const semanticMode=!reportMode&&!genericFormMode&&isSemanticFillIntent(prompt)
-  const tableIntent=genericFormMode||reportMode||semanticMode||/표|셀|양식|칸|작성자|작성일|제목|항목|빈칸|채워|기입|입력|반영/.test(prompt)
+  const semanticMode=!forceBody&&!reportMode&&!genericFormMode&&isSemanticFillIntent(prompt)
+  const tableIntent=!forceBody&&(genericFormMode||reportMode||semanticMode||/표|셀|양식|칸|작성자|작성일|제목|항목|빈칸|채워|기입|입력|반영/.test(prompt))
   refreshDocumentMap()
   const snapshot=genericFormMode?labeledForm:(reportMode?report:(semanticMode?semanticSnapshot(paper,{prompt,maxTargets:96}):(tableIntent?captureTableTargets(paper,getCell(),{prompt,maxTargets:100}):null)))
+  if(skill&&snapshot?.targets&&snapshot.elements){snapshot.targets=snapshot.targets.filter(t=>!snapshot.elements.get(t.cellId)?.closest('[data-pdf-guidance="true"]'))}
   const requestedTableFill=tableIntent && snapshot?.targets.some(t=>!t.current)
   pendingTableSnapshot=requestedTableFill?snapshot:null
   pendingTableEdits=[]
@@ -393,8 +403,9 @@ $('aiForm').onsubmit=async e=>{
   const reportProfile=(reportMode||genericFormMode)?readReportProfile(identity):null
   const directEdits=requestedTableFill?(genericFormMode?proposeLabeledForm(snapshot,prompt,{today,profile:reportProfile}):(reportMode?proposeReportDefaults(snapshot,prompt,{today,profile:reportProfile}):inferTableValues(snapshot,prompt,{today}))):[]
   const directFieldCount=directEdits.length
-  const completionOptions={mode:fillMode,today,profile:reportProfile||{},prompt}
+  const completionOptions={mode:requestFillMode,today,profile:reportProfile||{},prompt}
   addMessage('user',prompt)
+  if(skill)addMessage('assistant','선택된 AI 스킬: '+skill.title+(activeSkill.guidance?' · PDF 작성요령 연결':'')+' · 실제 정보 우선')
   $('aiPrompt').value='';$('aiSend').disabled=true;$('aiStatus').textContent='AI 요청 중…'
   try{
     // Explicit logical table coordinates require no model guessing: user-provided values are validated locally.
@@ -419,7 +430,7 @@ $('aiForm').onsubmit=async e=>{
           const response=await fetch('/api/ai',{method:'POST',
             headers:{'Content-Type':'application/json',Authorization:'Bearer '+authToken},
             body:JSON.stringify({
-              model:selectedModel,modelId:currentModelId(),mode:'labeled',draftMode:fillMode,prompt:prompt+'\n오늘 날짜: '+today,selectedText,
+              model:selectedModel,modelId:currentModelId(),mode:'labeled',skill:activeSkill,draftMode:requestFillMode,prompt:prompt+'\n오늘 날짜: '+today,selectedText,
               documentText:(paper.innerText.slice(0,14500)+'\n\n'+referenceText.slice(0,5500)+businessContext).slice(0,24000),
               providerKey:sessionKeys[selectedModel]||'',tableCells:chunks[index]
             })})
@@ -469,7 +480,7 @@ $('aiForm').onsubmit=async e=>{
           const response=await fetch('/api/ai',{method:'POST',
             headers:{'Content-Type':'application/json',Authorization:'Bearer '+authToken},
             body:JSON.stringify({
-              model:selectedModel,modelId:currentModelId(),mode:'semantic',draftMode:fillMode,prompt:prompt+'\n오늘 날짜: '+today,
+              model:selectedModel,modelId:currentModelId(),mode:'semantic',skill:activeSkill,draftMode:requestFillMode,prompt:prompt+'\n오늘 날짜: '+today,
               selectedText,documentText:(paper.innerText.slice(0,14500)+'\n\n'+referenceText.slice(0,5500)+businessContext).slice(0,24000),
               providerKey:sessionKeys[selectedModel]||'',tableCells:chunks[index]
             })})
@@ -505,7 +516,7 @@ $('aiForm').onsubmit=async e=>{
         (warnings.length?' '+warnings.join(' '):''))
       return
     }
-    const res=await fetch('/api/ai',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+authToken},body:JSON.stringify({model:selectedModel,modelId:currentModelId(),prompt,selectedText,documentText:(paper.innerText.slice(0,14500)+'\n\n'+referenceText.slice(0,5500)+businessContext).slice(0,24000),providerKey:sessionKeys[selectedModel]||'',tableCells:requestedTableFill?snapshot.targets:[],mode:requestedTableFill?(reportMode?'report':'table'):'text'})})
+    const res=await fetch('/api/ai',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+authToken},body:JSON.stringify({model:selectedModel,modelId:currentModelId(),skill:activeSkill,draftMode:requestFillMode,prompt,selectedText,documentText:(paper.innerText.slice(0,14500)+'\n\n'+referenceText.slice(0,5500)+businessContext).slice(0,24000),providerKey:sessionKeys[selectedModel]||'',tableCells:requestedTableFill?snapshot.targets:[],mode:requestedTableFill?(reportMode?'report':'table'):'text'})})
     const data=await res.json()
     if(!res.ok)throw new Error(data.error||'AI 요청 실패')
     const rawEdits=Array.isArray(data.edits)?data.edits:[]
