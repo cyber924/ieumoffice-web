@@ -75,10 +75,32 @@ function skillCatalog(records=[]){
  return [...BUILTIN_SKILLS.map(b=>({...b,enabled:true,auto:true,...map.get(b.id),builtin:true})),...Array.from(map.values()).filter(x=>x.id.startsWith('custom-')).map(x=>({...x,builtin:false,keywords:[x.title]}))]
 }
 
+function chooseNamedSkill(catalog,text){
+ const named=[];
+ for(const s of catalog){
+  for(const alias of new Set([s.title,s.id,...(s.keywords||[])])){
+   const key=String(alias||'').normalize('NFKC').toLowerCase().trim();
+   if(!key)continue;
+   const escaped=key.replace(/[.*+?^$(){}|[\]\\]/g,'\\function chooseSkill(catalog,prompt,explicit='',documentText=''){');
+   const pattern=new RegExp(escaped+'\\s*["”’「」]?\\s*(?:ai\\s*)?(?:스킬|skill)(?![a-z])','g');
+   for(const match of text.matchAll(pattern)){
+    const rest=text.slice(match.index+match[0].length);
+    const negative=/^\s*(?:을|를|은|는)?\s*(?:사용하지|적용하지|쓰지|제외|끄|빼)/.test(rest);
+    named.push({s,index:match.index,length:match[0].length,negative});
+   }
+  }
+ }
+ named.sort((a,b)=>a.index-b.index||b.length-a.length);
+ if(!named.length)return undefined;
+ const n=named[0];return n.s.enabled&&!n.negative?n.s:null
+}
+
 function chooseSkill(catalog,prompt,explicit='',documentText=''){
  const enabled=catalog.filter(x=>x.enabled);
+ const text=String(prompt||'').normalize('NFKC').toLowerCase();
+ const named=chooseNamedSkill(catalog,text);
+ if(named!==undefined)return named;
  if(explicit)return enabled.find(x=>x.id===explicit)||null;
- const text=String(prompt||'').toLowerCase();
  if(!/(작성|써|만들|채워|정리|보완|수정|초안|생성|기입|검토|보고|제안|계획)/.test(text))return null;
  const candidates=enabled.filter(x=>x.auto).map(s=>({s,score:Math.max(0,...(s.keywords||[s.title]).filter(k=>text.includes(k.toLowerCase())).map(k=>k.length))})).filter(x=>x.score>0).sort((a,b)=>b.score-a.score);
  if(candidates.length)return candidates[0].s;

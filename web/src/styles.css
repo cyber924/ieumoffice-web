@@ -165,3 +165,22 @@ dialog.wide-modal{width:min(980px,94vw);max-width:980px;max-height:90vh;overflow
 
 /* Milo skill controls — scoped to the new feature. */
 .skill-composer{display:flex;align-items:center;flex-wrap:wrap;gap:6px;position:relative;margin:5px 0}.skill-composer>button{font-size:12px;padding:5px 8px}.skill-chip{display:flex;align-items:center;gap:4px;font-size:11px;color:#52617a}.skill-chip button{padding:0 5px}.skill-menu{position:absolute;z-index:30;bottom:100%;left:0;right:0;max-height:220px;overflow:auto;background:white;border:1px solid #d5deef;border-radius:8px;box-shadow:0 5px 18px #23365a22;padding:5px}.skill-menu[hidden]{display:none}.skill-menu button{display:block;text-align:left;width:100%;margin:3px 0;font-size:12px}.skill-list{display:grid;gap:8px;max-height:430px;overflow:auto}.skill-card{border:1px solid #dce3ef;border-radius:10px;padding:10px}.skill-card-head,.skill-controls{display:flex;align-items:center;gap:12px;justify-content:space-between}.skill-card-head small,.skill-card p,.skill-status{font-size:12px;color:#53657a}.skill-controls{justify-content:flex-start;margin:8px 0}.skill-controls label{display:flex;gap:4px;align-items:center;font-size:12px}.skill-edit{display:grid;gap:7px;border:1px solid #dce3ef;border-radius:8px;padding:10px;margin-bottom:8px}.skill-card details{font-size:12px}.skill-edit textarea{resize:vertical;min-height:100px}
+
+/* AI preview stays within the panel; one content scrollbar and separate actions. */
+@media screen {
+ .ai-panel{min-height:0;min-width:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;isolation:isolate}
+ .ai-panel>.panel-head,.ai-panel>.chat-actions,.ai-panel>.models,.ai-panel>label,.ai-panel>.composer,.ai-panel>#aiUndo{flex-shrink:0}
+ .ai-panel>.messages{min-height:48px;flex:1 1 0}
+ .ai-panel .ai-preview:not([hidden]){display:flex;flex-direction:column;flex:0 0 auto;min-height:0;max-height:clamp(164px,42vh,440px);overflow:hidden;padding:0;border-top:1px solid #d4e0ff;background:#f4f7ff}
+ .ai-panel .ai-preview[hidden]{display:none}
+ .ai-preview-title{flex:0 0 auto;display:block;padding:12px 14px 8px}
+ .ai-preview-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;padding:0 14px;scrollbar-gutter:stable}
+ .ai-preview .ai-preview-scroll>#aiPreviewText{max-height:none;overflow:visible;overflow-wrap:anywhere;margin:0 0 10px;line-height:1.6}
+ .ai-preview .ai-preview-scroll>#aiEditChoices{max-height:none;overflow:visible;margin:8px 0 12px}
+ .ai-preview #aiEditChoices label{flex-shrink:0}
+ .ai-preview #aiEditChoices input{flex:0 0 auto;margin-top:2px}
+ .ai-preview .ai-preview-actions{flex:0 0 auto;flex-wrap:wrap;align-items:center;justify-content:flex-end;padding:10px 14px;border-top:1px solid #dce4f5;background:#f4f7ff}
+ .ai-preview .ai-preview-actions button{font-size:11px;padding:7px 9px}
+}
+@media screen and (min-width:681px){.main-layout{grid-template-rows:minmax(0,1fr)}}
+@media screen and (max-width:680px){.ai-panel{min-height:0;flex-shrink:0;max-height:55vh}.ai-panel .ai-preview:not([hidden]){max-height:clamp(164px,34vh,330px)}}
