@@ -27,6 +27,8 @@ const $=id=>document.getElementById(id)
 const paper=$('paper')
 const initial=paper.innerHTML
 let state=null
+let newDocumentKind='docx'
+let restoredLocalDraft=false
 let selectedModel='gpt'
 const modelPreferences=loadModelPreferences(window.localStorage)
 const currentModelId=()=>modelPreferences[selectedModel]||''
@@ -70,11 +72,11 @@ function scheduleDocumentMap(){
   mapTimer=setTimeout(refreshDocumentMap,180)
 }
 function updateMode(){
-  const mode=state?.type||'docx'
+  const mode=state?.type||newDocumentKind
   $('filetype').textContent=mode.toUpperCase()
   $('saveFile').textContent=mode.toUpperCase()+' 저장'
   setNotice(state?importedModeLimitations(state):
-    '새 문서 모드: 표와 텍스트를 작성한 뒤 DOCX로 저장할 수 있습니다. 복잡한 페이지 배치와 머리글·바닥글은 아직 지원하지 않습니다.')
+    '새 문서 모드: 표와 텍스트를 작성한 뒤 '+mode.toUpperCase()+'로 저장할 수 있습니다. 복잡한 페이지 배치와 머리글·바닥글은 아직 지원하지 않습니다.')
   for(const id of ['insertTable','addColumn','mergeCells'])$(id).disabled=!!state
   $('insertTable').title=state?'가져온 문서에는 원본 구조를 보존하기 위해 새 표를 삽입하지 않습니다.':'새 표 삽입'
   $('mergeCells').title=state?'기존 표 병합 구조는 편집하지 않습니다.':'연속된 같은 행의 셀을 병합'
@@ -82,7 +84,7 @@ function updateMode(){
 function restoreDraft(){
   try{
     const value=JSON.parse(localStorage.getItem('milosoft-draft-v2')||'null')
-    if(value?.html && !value.source){paper.innerHTML=value.html;$('filename').value=value.name||'제목 없는 문서';setStatus('이 브라우저에 저장된 임시 문서를 복원했습니다.')}
+    if(value?.html && !value.source){restoredLocalDraft=true;newDocumentKind=value.kind==='hwpx'?'hwpx':'docx';paper.innerHTML=value.html;$('filename').value=value.name||'제목 없는 문서';setStatus('이 브라우저에 저장된 임시 문서를 복원했습니다.')}
   }catch{}
   updateWords();updateMode();scheduleDocumentMap()
 }
@@ -114,7 +116,7 @@ function markDirty(){
   saveTimer=setTimeout(()=>{
     if(state){setStatus('원본 기반 문서 수정 중 · 파일로 저장해 주세요.');return}
     try{
-      localStorage.setItem('milosoft-draft-v2',JSON.stringify({name:fileName(),html:paper.innerHTML,source:false}))
+      localStorage.setItem('milosoft-draft-v2',JSON.stringify({name:fileName(),html:paper.innerHTML,source:false,kind:newDocumentKind}))
       setStatus('이 브라우저에 임시 저장됨 · 서버 저장 아님')
     }catch{setStatus('로컬 임시 저장 용량 초과 · 파일로 저장해 주세요.')}
   },350)
@@ -179,7 +181,7 @@ $('mergeCells').onclick=()=>{
 }
 $('newDocument').onclick=()=>{
   if(dirty&&!confirm('새 문서를 만들까요? 저장하지 않은 현재 변경 내용은 사라질 수 있습니다.'))return
-  state=null;cloudId=null;lastFocusedCell=null;referenceDocuments=[];aiUndoSnapshot=null;$('aiUndo').hidden=true
+  clearTimeout(saveTimer);newDocumentKind='docx';restoredLocalDraft=false;state=null;cloudId=null;lastFocusedCell=null;referenceDocuments=[];aiUndoSnapshot=null;$('aiUndo').hidden=true
   paper.innerHTML=initial;resetEditHistory();$('filename').value='제목 없는 문서'
   delete paper.dataset.orientation;delete paper.dataset.margin
   activeRememberedTemplate=null
@@ -192,6 +194,7 @@ function download(blob,name){
   setTimeout(()=>URL.revokeObjectURL(url),1500)
 }
 async function blobForSave(){
+  if(!state&&newDocumentKind==='hwpx')return ensureHwpxTableBorders(await exportHwpx(paper))
   const blob=state?await savePackage(state,paper):await exportNewDocx(paper)
   // Reject a DOCX before any download/upload if native table elements are missing.
   if(!state || state.type==='docx')await validateDocxTables(blob,paper)
@@ -201,7 +204,7 @@ $('saveFile').onclick=async()=>{
   const b=$('saveFile');b.disabled=true;setStatus('문서 파일 생성 중…')
   try{
     const blob=await blobForSave()
-    download(blob,safeFilename(fileName(),state?.type||'docx'))
+    download(blob,safeFilename(fileName(),state?.type||newDocumentKind))
     dirty=false;setStatus('파일 다운로드 완료 · 외부 프로그램에서 확인하세요.')
     toast('파일로 저장했습니다.')
   }catch(e){setStatus('저장 실패');toast(e.message)}finally{b.disabled=false}
@@ -212,7 +215,7 @@ async function loadFile(file){
   if(ext==='hwp')return toast('구형 HWP는 아직 편집을 지원하지 않습니다. 한컴오피스에서 HWPX로 변환 후 열어주세요.')
   if(file.size>15*1024*1024)return toast('15MB 이하의 파일만 지원합니다.')
   if(ext==='txt'){
-    state=null;paper.innerHTML='';const p=document.createElement('p');p.textContent=await file.text();paper.append(p)
+    state=null;newDocumentKind='docx';paper.innerHTML='';const p=document.createElement('p');p.textContent=await file.text();paper.append(p)
   }else{
     setStatus('문서 구조 분석 중…')
     try{
@@ -619,7 +622,7 @@ async function loginDialog(){
   if(user())return openModal('<h2>내 계정</h2><p>현재 로그인: '+String(user().email||'')+'</p><button type="button" id="signoutButton">로그아웃</button>'),$('signoutButton').onclick=async()=>{await logout();$('modal').close();toast('로그아웃되었습니다.')}
   openModal('<h2>마일로소프트 로그인</h2><p>Firebase 이메일 계정으로 로그인합니다.</p><label>이메일<input class="field" type="email" id="email" autocomplete="email"></label><label>비밀번호<input class="field" type="password" id="password" autocomplete="current-password"></label><div class="flex-buttons"><button id="doLogin" type="button" class="primary">로그인</button><button id="doRegister" type="button">회원가입</button></div><p id="loginMessage"></p>')
   for(const [id,action] of [['doLogin',login],['doRegister',register]])$(id).onclick=async()=>{
-    try{await action($('email').value.trim(),$('password').value);$('modal').close();toast('로그인되었습니다.')}catch(err){$('loginMessage').textContent=err.message}
+    try{await action($('email').value.trim(),$('password').value);$('modal').close();toast('로그인되었습니다.');window.dispatchEvent(new Event('milosoft:home-login-finished'))}catch(err){$('loginMessage').textContent=err.message}
   }
 }
 $('authButton').onclick=loginDialog
@@ -654,7 +657,7 @@ reportProfileButton.title='업무보고서 부서·담당자 기본값'
 reportProfileButton.onclick=reportProfileDialog
 $('aiSettings').insertAdjacentElement('afterend',reportProfileButton)
 
-// BYOK: never write provider keys to localStorage, Firestore, GitHub, or logs.
+// BYOK: user-approved browser storage only; never write keys to Firestore, GitHub, or logs.
 $('aiSettings').onclick=async()=>{
   openModal('<h2>AI 모델·API 키 설정</h2><p>API 키는 저장 시 이 브라우저에 보관되어 새로고침·재접속 후에도 유지됩니다. AI 요청 시에만 HTTPS로 전달되며 문서나 클라우드에 저장하지 않습니다. 브라우저 저장소는 암호화된 금고가 아니므로 공용 PC에서는 저장하지 마세요. 키 초기화로 삭제할 수 있습니다.</p><div id="keyFields"></div><div class="flex-buttons"><button type="button" id="saveKeys" class="primary">브라우저에 저장</button><button type="button" id="clearKeys">키 초기화</button><button type="button" id="checkServer">서버 연결 확인</button></div><p id="settingsStatus" role="status"></p>');
   for(const [id,label] of [['gpt','GPT · OpenAI'],['gemini','Gemini · Google'],['claude','Claude · Anthropic']]){
@@ -717,7 +720,7 @@ async function saveCurrentCloud({asNew=false,title=null}={}) {
     setStatus('DOCX 표 검증 및 클라우드 파일 저장 중…')
     const data=extractDocumentData(paper)
     const blob=await blobForSave()
-    const ext=state?.type||'docx'
+    const ext=state?.type||newDocumentKind
     // New title -> new document ID; previous version stays intact.
     const result=await saveCloud(safeFilename(actualTitle,ext),blob,ext,asNew?null:cloudId,data)
     cloudId=result.id
@@ -879,6 +882,7 @@ initCloud(config,u=>{
   $('authButton').textContent=u?.email||'로그인'
   if(!u){referenceDocuments=[];referenceSnapshot=[];cloudId=null}
   $('aiStatus').textContent=u?'연결 상태 확인':'로그인 후 AI 사용'
+  window.dispatchEvent(new CustomEvent('milosoft:home-auth',{detail:{signedIn:!!u}}))
   if(u)window.dispatchEvent(new CustomEvent('milosoft:auth-ready'))
   void restoreRememberedTemplate()
 }).then(connected=>{if(!connected)$('aiStatus').textContent='AI·Firebase 설정 전'}).catch(e=>{console.warn('Firebase configuration unavailable',e.message);$('aiStatus').textContent='연결 설정 오류'})
@@ -948,7 +952,7 @@ const convertToDocxCopy=(kind)=>{
   if(!state)return true
   const name=String($('filename').value||'제목 없는 문서')
   if(!confirm('이 기능은 가져온 HWPX/DOCX의 원본 편집을 지원하지 않습니다. 현재 보이는 내용을 새 DOCX 편집 사본으로 변환할까요? 복잡한 표·누름틀·원본 스타일은 달라질 수 있습니다. 원본 파일은 변경되지 않습니다.'))return false
-  state=null;cloudId=null
+  state=null;newDocumentKind='docx';cloudId=null
   $('filename').value=name+'-편집사본'
   // Existing DOM is intentionally retained, but all source bindings become
   // irrelevant because the new DOCX exporter uses the rendered DOM.
@@ -1139,3 +1143,36 @@ $('blankToggle').onclick=()=>{
 refreshDocumentMap()
 
 
+
+ // Landing page deep links reuse the original editor and authenticated document list.
+ const homeParams=new URLSearchParams(location.search),homeAction=homeParams.get('action'),recentId=homeParams.get('id')
+ function consumeHomeAction(){history.replaceState(null,'',location.pathname)}
+ function openHomeAction(){
+  if(homeAction==='word'||homeAction==='hangul'){
+   if(restoredLocalDraft&&!confirm('이 브라우저에 임시 문서가 있습니다. 새 문서로 바꿀까요? 취소하면 기존 문서를 유지합니다.')){consumeHomeAction();return}
+   $('newDocument').click();newDocumentKind=homeAction==='hangul'?'hwpx':'docx';paper.innerHTML='<h1>새 문서</h1><p><br></p>';resetEditHistory();updateMode();markDirty();dirty=false;setStatus(newDocumentKind.toUpperCase()+' 새 문서 준비 완료');consumeHomeAction();return
+  }
+  if(homeAction==='open'){openModal('<h2>기존 파일 열기</h2><p>DOCX·HWPX·TXT 파일을 선택하세요. 구형 HWP는 HWPX로 변환 후 이용할 수 있습니다.</p><button type="button" class="primary" id="homeChooseFile">파일 선택</button>');$('homeChooseFile').onclick=()=>{$('modal').close();$('fileInput').click()};consumeHomeAction();return}
+  if(homeAction==='templates'){$('templates').click();consumeHomeAction();return}
+  if(['pdf','skills'].includes(homeAction)){window.dispatchEvent(new CustomEvent('milosoft:milo-action',{detail:{action:homeAction==='pdf'?'miloPdf':'miloSkills'}}));consumeHomeAction();return}
+ }
+ if(['word','hangul','open','templates','pdf','skills'].includes(homeAction))openHomeAction()
+ if(['login','documents','recent','notices'].includes(homeAction)){
+  let completed=false,askedLogin=false
+  const authenticatedAction=async()=>{
+   if(completed)return
+   if(homeAction==='login'){completed=true;consumeHomeAction();if(!user())loginDialog();else loginDialog();return}
+   if(!user()){if(!askedLogin){askedLogin=true;loginDialog()}return}
+   completed=true;consumeHomeAction()
+   if(homeAction==='documents'){if($('modal').open)$('modal').close();await showCloudDocuments();return}
+   if(homeAction==='notices'){if($('modal').open)$('modal').close();window.dispatchEvent(new CustomEvent('milosoft:milo-action',{detail:{action:'miloNotices'}}));return}
+   if(!recentId){await showCloudDocuments();return}
+   if(restoredLocalDraft&&!confirm('임시 문서 대신 선택한 저장 문서를 열까요?'))return
+   try{const rows=await listCloud(),row=rows.find(r=>r.id===recentId);if(!row)throw Error('해당 문서를 찾을 수 없습니다.');const f=await loadCloud(row);await loadFile(f);if(!state)throw Error('문서 형식을 확인해 주세요.');cloudId=row.id;if($('modal').open)$('modal').close()}catch(e){toast('문서를 열지 못했습니다: '+e.message)}
+  }
+  window.addEventListener('milosoft:home-auth',()=>{if(!askedLogin)void authenticatedAction()})
+  window.addEventListener('milosoft:home-login-finished',()=>{void authenticatedAction()})
+  if(user())void authenticatedAction()
+  // If Firebase is not configured, show the existing connection explanation.
+  setTimeout(()=>{if(!isCloudReady()&&!completed){completed=true;consumeHomeAction();loginDialog()}},2500)
+ }

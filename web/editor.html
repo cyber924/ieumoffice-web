@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f8fc">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Nanum+Gothic:wght@400;700&family=Nanum+Myeongjo:wght@400;700&family=Noto+Sans+KR:wght@400;500;700&family=Noto+Serif+KR:wght@400;700&display=swap" rel="stylesheet">
+  <meta name="description" content="마일로소프트 — AI와 함께하는 워드·한글 문서 및 표 양식 웹 편집기">
+  <meta name="robots" content="noindex,follow">
+  <title>마일로소프트 | AI 문서 편집기</title>
+</head>
+<body>
+<header class="app-header">
+  <a class="logo" href="/" style="text-decoration:none;color:inherit" aria-label="마일로소프트 홈"><span class="logo-icon">M</span><span>마일로소프트</span><span class="beta">WORKSPACE</span></a>
+  <div class="document-title"><input id="filename" value="제목 없는 문서" aria-label="문서 이름" maxlength="120"><span id="filetype" class="pill">DOCX</span></div>
+  <div class="header-actions"><button type="button" class="text-button" id="newDocument">새 문서</button><button type="button" class="text-button" id="templates">양식</button><button type="button" class="text-button" id="myDocuments">내 문서</button><button type="button" id="aiSettings" class="outline">⚙ AI 키 설정</button><button type="button" id="authButton" class="outline">로그인</button></div>
+</header>
+<div class="main-layout" id="mainLayout">
+ <aside class="ai-panel" id="aiPanel">
+   <div class="panel-head"><div class="overline">DOCUMENT ASSISTANT</div><div class="panel-title">AI 도우미 <button type="button" id="toggleAI" title="AI 패널 닫기">−</button></div><p>작업할 문서를 설명하거나 수정할 부분을 요청하세요.</p></div>
+   <div class="chat-actions"><button type="button" id="newChat">새 대화</button><button type="button" id="chatHistory">대화 기록</button><button type="button" id="chatRetry" hidden>저장 재시도</button><span id="chatSaveStatus" role="status"></span></div>
+   <div class="models" role="group" aria-label="AI 모델 선택">
+     <button type="button" class="active" data-model="gpt">GPT</button><button type="button" data-model="gemini">Gemini</button><button type="button" data-model="claude">Claude</button>
+   </div>
+   <label for="aiModelChoice" style="display:flex;align-items:center;gap:8px;padding:8px 16px;font-size:12px;color:var(--muted,#63758a)"><span style="white-space:nowrap">세부 모델</span><select id="aiModelChoice" class="field" style="flex:1;min-width:0;font-size:12px" aria-label="세부 AI 모델 선택"><option value="">서버 기본 모델 (기존 설정)</option></select></label>
+   <div class="messages" id="messages" aria-live="polite"><div class="assistant-message"><b>안녕하세요 👋</b><p>문서의 내용을 선택한 뒤 AI에게 수정 요청을 보낼 수 있습니다. 모델을 사용하려면 관리자가 인증과 API 연결을 설정해야 합니다.</p></div></div>
+   <form id="aiForm" class="composer"><label for="aiPrompt" class="overline">AI 요청</label><textarea id="aiPrompt" rows="4" placeholder="예: 표의 빈칸을 채워 줘. 결재란은 그대로 유지해 줘."></textarea><div class="composer-bottom"><span id="aiStatus">연결 확인 중</span><button type="submit" class="primary" id="aiSend">작성 요청</button></div></form>
+   <div class="ai-preview" id="aiPreview" hidden><b class="ai-preview-title">AI 제안 미리보기</b><div class="ai-preview-scroll" tabindex="0" role="region" aria-label="AI 제안 내용 및 선택 항목"><p id="aiPreviewText"></p><div id="aiEditChoices"></div></div><div class="flex-buttons ai-preview-actions"><button id="aiReject" type="button">취소</button><button id="aiApplySelected" type="button" hidden>선택 항목 적용</button><button id="aiApply" type="button" class="primary">문서에 적용</button></div></div><button type="button" id="aiUndo" hidden>AI 적용 전으로 되돌리기</button>
+ </aside>
+ <button type="button" id="aiSplitter" class="ai-splitter" aria-label="AI 도우미 폭 조절" title="끌어서 AI 도우미 폭 조절"></button>
+ <main class="editor-shell" id="editorShell">
+   <button type="button" id="showAI" class="ai-show" aria-controls="aiPanel" aria-expanded="false">☰ AI 도우미 열기</button>
+   <div class="toolbar" role="toolbar" aria-label="문서 편집 도구">
+     <label class="btn-file">파일 열기<input type="file" id="fileInput" accept=".docx,.hwp,.hwpx,.txt" hidden></label>
+     <button type="button" id="saveFile" class="primary">DOCX 저장</button><button type="button" id="saveHwpx">HWPX 저장</button><button type="button" id="saveText">TXT 저장</button><span class="tool-divider"></span>
+     <button type="button" id="undo" title="되돌리기">↶</button><button type="button" id="redo" title="다시 실행">↷</button><button type="button" id="bold" title="굵게"><b>B</b></button>
+     <button type="button" id="italic" title="기울임"><em>I</em></button><button type="button" id="underline" title="밑줄"><u>U</u></button>
+     <button type="button" id="alignLeft" title="왼쪽 정렬">≡</button><button type="button" id="alignCenter" title="가운데 정렬">☷</button>
+     <span class="tool-divider"></span><button type="button" id="insertTable">표 삽입</button><button type="button" id="addRow">행 추가</button><button type="button" id="addColumn">열 추가</button><button type="button" id="mergeCells">셀 병합</button>
+     <span class="tool-divider"></span><button type="button" id="printDoc">인쇄 / PDF 저장</button><button type="button" id="cloudSave" title="제목을 입력해 클라우드에 저장">클라우드 저장</button><button type="button" id="cloudSaveAs" title="새 제목으로 별도 문서 저장">다른 이름으로 저장</button>
+   </div>
+   <div class="notice-bar" id="noticeBar">DOCX·HWPX는 양식을 유지하는 제한적 편집 모드입니다. 복잡한 원본은 사본으로 테스트하세요. 구형 HWP 파일은 웹 변환 준비 중입니다.</div>
+   <div class="paper-wrap"><article id="paper" class="paper" contenteditable="true" role="textbox" aria-multiline="true" aria-label="문서 본문" spellcheck="false"><h1>새 문서</h1><p>이곳에서 문서를 작성하세요.</p><table><tbody><tr><th>항목</th><th>내용</th></tr><tr><td>제목</td><td><br></td></tr><tr><td>작성자</td><td><br></td></tr><tr><td>작성일</td><td><br></td></tr></tbody></table><p><br></p></article></div>
+   <div class="editor-status"><span id="saveStatus">로컬 임시 저장 준비</span><span id="wordCount">0자</span><span> A4 · 화면 미리보기</span></div>
+ </main>
+</div>
+<dialog id="modal"><div id="modalContent"></div><button class="modal-close" id="closeModal" type="button">닫기</button></dialog>
+<footer class="source-credit">기반 기술: <a href="https://github.com/pblsketch/ieumoffice" target="_blank" rel="noopener noreferrer">IeumOffice</a> / <a href="https://github.com/genspark-ai/genoffice" target="_blank" rel="noopener noreferrer">GenOffice</a> (Apache-2.0). 마일로소프트는 별도 웹 실험 프로젝트입니다.</footer>
+<div id="toast" role="status" aria-live="polite" hidden></div>
+<script type="module" src="/src/main.js"></script>
+</body></html>
