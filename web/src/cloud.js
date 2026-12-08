@@ -271,8 +271,9 @@ export async function readChat(id){
  // Use the existing owner-only catalog with a reserved category, separate from prompts.
  export async function listSkillRecords(){
   const uid=requireUser(),col=modules.fs.collection(db,'users',uid,'miloPrompts')
-  const snap=await modules.fs.getDocs(modules.fs.query(col,modules.fs.where('category','==','milo-skill-v1'),modules.fs.limit(100)));checkUser(uid)
-  return snap.docs.flatMap(d=>{try{return [JSON.parse(d.data().text)]}catch{return []}})
+  const records=[];let cursor=null
+  do{const constraints=[modules.fs.where('category','==','milo-skill-v1'),modules.fs.orderBy(modules.fs.documentId()),...(cursor?[modules.fs.startAfter(cursor)]:[]),modules.fs.limit(100)];const snap=await modules.fs.getDocs(modules.fs.query(col,...constraints));checkUser(uid);for(const d of snap.docs){try{records.push(JSON.parse(d.data().text))}catch{}}cursor=snap.docs.length===100?snap.docs.at(-1):null}while(cursor)
+  return records
  }
  export async function saveSkillRecord(record){
   const uid=requireUser(),id=await catalogId('milo-skill-v1:'+record.id),title=String(record.title||'AI 스킬').slice(0,80),text=JSON.stringify(record)

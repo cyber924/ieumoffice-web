@@ -384,9 +384,10 @@ $('aiForm').onsubmit=async e=>{
   // semantic cell coordinates and a combined user-approved preview.
   const crossTableRequest=/모든\s*표|표\s*전체|문서\s*전체|전체\s*빈칸|모든\s*빈칸|양식\s*전체/.test(prompt) && paper.querySelectorAll('table').length>1
   const labeledForm=captureLabeledForm(paper)
-  const sectionBody=Boolean(skill?.id==='government-rd'&&/\b\d+\s*[-–]\s*\d+\b/.test(prompt)&&!/(표|셀|빈칸|기입)/.test(prompt))
+  const sectionBody=Boolean(['government-rd','pdf-form','government-support','public-bid'].includes(skill?.id)&&/\b\d+\s*[-–]\s*\d+\b/.test(prompt)&&!/(표|셀|빈칸|기입)/.test(prompt))
   const newSkillDraft=Boolean(skill&&/새\s*문서|처음부터|본문\s*(?:작성|생성)/.test(prompt)&&!/(기존\s*표|빈칸|셀)/.test(prompt))
-  const forceBody=sectionBody||newSkillDraft
+  const reviewOnly=skill?.id==='document-review'
+  const forceBody=reviewOnly||sectionBody||newSkillDraft
   const genericFormMode=!forceBody&&Boolean(labeledForm?.recognized && isSemanticFillIntent(prompt))
   const report=!forceBody&&!genericFormMode&&!crossTableRequest&&isReportFillRequest(prompt)?captureBusinessReport(paper):null
   const reportMode=Boolean(report?.recognized)
@@ -519,6 +520,7 @@ $('aiForm').onsubmit=async e=>{
     const res=await fetch('/api/ai',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+authToken},body:JSON.stringify({model:selectedModel,modelId:currentModelId(),skill:activeSkill,draftMode:requestFillMode,prompt,selectedText,documentText:(paper.innerText.slice(0,14500)+'\n\n'+referenceText.slice(0,5500)+businessContext).slice(0,24000),providerKey:sessionKeys[selectedModel]||'',tableCells:requestedTableFill?snapshot.targets:[],mode:requestedTableFill?(reportMode?'report':'table'):'text'})})
     const data=await res.json()
     if(!res.ok)throw new Error(data.error||'AI 요청 실패')
+    if(reviewOnly){pendingProposal='';pendingTableEdits=[];pendingTableSnapshot=null;$('aiPreview').hidden=true;addMessage('assistant',String(data.suggestion||'검토 결과가 없습니다.')+((paper.innerText||'').length>14500?'\n※ 문서가 길어 앞부분 14,500자만 전달되었습니다. 나머지는 선택하거나 구간별로 검토해 주세요.':''));return}
     const rawEdits=Array.isArray(data.edits)?data.edits:[]
     if(reportMode){
       // The server returns one proposal per field; the UI maps fields
