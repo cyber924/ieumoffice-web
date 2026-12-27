@@ -28,8 +28,9 @@ function setText(node, value, isHwp) {
   const ns=isHwp?(node.namespaceURI||'http://www.hancom.co.kr/hwpml/2011/paragraph'):'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
   const para=node.localName==='p'?node:first(node,'p')
   if(!para) throw new Error('텍스트를 추가할 문단을 찾을 수 없습니다.')
-  const existing=direct(para,'run')[0]
-  const run=existing || doc.createElementNS(ns,prefix+':run')
+  const runName=isHwp?'run':'r'
+  const existing=direct(para,runName)[0]
+  const run=existing || doc.createElementNS(ns,prefix+':'+runName)
   const t=doc.createElementNS(ns,prefix+':t')
   t.textContent=text
   if(!isHwp)t.setAttribute('xml:space','preserve')
@@ -39,6 +40,20 @@ function setText(node, value, isHwp) {
     if(layout)para.insertBefore(run,layout)
     else para.appendChild(run)
   }
+}
+function applyDocxParagraphFormat(node,raw){
+ if(node.localName!=='p')return false
+ const values=JSON.parse(raw);const doc=node.ownerDocument,ns=node.namespaceURI
+ const ensure=(parent,name,firstChild=false)=>{let el=direct(parent,name)[0];if(!el){el=doc.createElementNS(ns,'w:'+name);if(firstChild)parent.insertBefore(el,parent.firstChild);else parent.appendChild(el)}return el}
+ if(['left','center','right','both'].includes(values.align))ensure(ensure(node,'pPr',true),'jc').setAttributeNS(ns,'w:val',values.align)
+ for(const run of direct(node,'r')){
+  const pr=ensure(run,'rPr',true)
+  if(values.bold==='1')ensure(pr,'b').setAttributeNS(ns,'w:val','1')
+  if(values.italic==='1')ensure(pr,'i').setAttributeNS(ns,'w:val','1')
+  if(values.underline==='1')ensure(pr,'u').setAttributeNS(ns,'w:val','single')
+  if(/^(?:[89]|[1-6]\d|7[0-2])$/.test(values.size||''))ensure(pr,'sz').setAttributeNS(ns,'w:val',String(Number(values.size)*2))
+ }
+ return Object.keys(values).length>0
 }
 function sizeGuard(bytes,zip) {
   if(bytes.byteLength>MAX_FILE)throw new Error('15MB 이하의 문서만 지원합니다.')
@@ -328,6 +343,7 @@ export async function savePackage(state,paper) {
     const item=state.bindings.get(el.dataset.bind)
     if(!item || el.tagName==='TR' || el.dataset.mixed==='true' || el.querySelector('table'))continue
     const text=el.innerText.replace(/\n$/,'')
+    if(state.type==='docx'&&el.dataset.proFormat&&item.format!==el.dataset.proFormat){if(applyDocxParagraphFormat(item.node,el.dataset.proFormat)){changed=true;item.format=el.dataset.proFormat}}
     if(text!==item.text){
       setText(item.node,text,state.type==='hwpx')
       item.text=text

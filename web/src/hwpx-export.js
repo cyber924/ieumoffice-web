@@ -1,18 +1,8 @@
 // HWPX is produced by the same rhwp engine used in IeumOffice.
 import JSZip from 'jszip'
 import {applyHwpxStyles} from './hwpx-styles.js'
-let enginePromise
-async function engine(){
- if(!enginePromise)enginePromise=(async()=>{
-  const url='/hwpx-engine/rhwp.js'
-  const mod=await import(/* @vite-ignore */ url)
-  const response=await fetch('/hwpx-engine/rhwp_bg.wasm')
-  if(!response.ok)throw new Error('한글 변환 엔진을 불러오지 못했습니다.')
-  await mod.default({module_or_path:new Uint8Array(await response.arrayBuffer())})
-  return mod
- })().catch(error=>{enginePromise=null;throw error})
- return enginePromise
-}
+import {loadHwpEngine} from './native-engines.js'
+const engine=loadHwpEngine
 export async function exportHwpx(paper,loadEngine=engine){
  if(paper.querySelector('svg,canvas,video,audio,iframe'))throw new Error('지원하지 않는 개체가 포함되어 HWPX 저장을 중단했습니다.')
  const {HwpDocument}=await loadEngine()

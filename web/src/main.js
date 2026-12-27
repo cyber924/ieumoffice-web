@@ -1,4 +1,7 @@
 import './styles.css'
+import './pro-tools.css'
+import {installProTools} from './pro-tools.js'
+import {convertLegacyHwp,openNativeHwp,validateWordFile,saveWordNative} from './native-engines.js'
 import {AI_MODELS,validModel,loadModelPreferences} from './ai-models.js'
 import {inspectDocument,compareDocumentText} from './document-review.js'
 import {selectedEdits,canRestoreAI} from './ai-review.js'
@@ -42,6 +45,7 @@ let referenceSnapshot=[]
 let cloudSaveRunning=false
 let recentSelection=''
 let pendingProposal=''
+let targetParagraph=null,pendingParagraph=null
 let pendingTableEdits=[]
 let pendingTableSnapshot=null
 let fillMode='sample' // default: reviewed examples; strict mode never invents missing fields
@@ -92,7 +96,7 @@ let saveTimer
 // Keep document and table changes in a single chronological undo history.
 let editHistory=[],editHistoryIndex=-1,historyRestoring=false
 function historySnapshot(){const copy=paper.cloneNode(true);for(const c of copy.querySelectorAll('.table-selected')){c.classList.remove('table-selected');if(!c.className)c.removeAttribute('class')}return copy.innerHTML}
-function resetEditHistory(){editHistory=[historySnapshot()];editHistoryIndex=0}
+function resetEditHistory(){targetParagraph=null;pendingParagraph=null;editHistory=[historySnapshot()];editHistoryIndex=0}
 function recordEditHistory(){
  if(historyRestoring)return
  const html=historySnapshot();if(editHistoryIndex<0){editHistory=[html];editHistoryIndex=0;return}
@@ -137,8 +141,15 @@ $('undo').onclick=()=>restoreEditHistory(-1)
 $('redo').onclick=()=>restoreEditHistory(1)
 $('filename').addEventListener('input',markDirty)
 paper.addEventListener('input',markDirty)
-paper.addEventListener('mouseup',()=>{recentSelection=String(window.getSelection()?.toString()||'').slice(0,10000)})
-paper.addEventListener('keyup',()=>{recentSelection=String(window.getSelection()?.toString()||'').slice(0,10000)})
+function captureSelection(){
+ const selection=window.getSelection();recentSelection=String(selection?.toString()||'').slice(0,10000)
+ const element=n=>n?.nodeType===1?n:n?.parentElement
+ const a=element(selection?.anchorNode)?.closest('p[data-bind]'),b=element(selection?.focusNode)?.closest('p[data-bind]')
+ const item=a&&state?.bindings?.get(a.dataset.bind)
+ targetParagraph=a&&a===b&&item&&paper.contains(a)&&recentSelection.trim()===a.innerText.trim()&&recentSelection.trim()&&!Array.from(item.node.getElementsByTagName('*')).some(x=>['drawing','fldChar','instrText','footnoteReference','endnoteReference','commentRangeStart','commentRangeEnd','bookmarkStart','bookmarkEnd','pic','tbl','ctrl','sdt','ins','del'].includes(x.localName))?{id:a.dataset.bind,text:a.innerText,state,revision:editRevision}:null
+}
+paper.addEventListener('mouseup',captureSelection)
+paper.addEventListener('keyup',captureSelection)
 paper.addEventListener('focusin',e=>{if(e.target.closest('td,th'))lastFocusedCell=e.target.closest('td,th')})
 paper.addEventListener('pointerdown',e=>{const c=e.target.closest?.('td,th');if(c&&paper.contains(c))lastFocusedCell=c})
 function proposalBlocks(){const template=document.createElement('template');template.innerHTML=markdownToDocumentHtml(pendingProposal);return [...template.content.children]}
@@ -195,10 +206,15 @@ function download(blob,name){
 }
 async function blobForSave(){
   if(!state&&newDocumentKind==='hwpx')return ensureHwpxTableBorders(await exportHwpx(paper))
-  const blob=state?await savePackage(state,paper):await exportNewDocx(paper)
-  // Reject a DOCX before any download/upload if native table elements are missing.
-  if(!state || state.type==='docx')await validateDocxTables(blob,paper)
-  return state?.type==='hwpx'?await ensureHwpxTableBorders(blob):blob
+  let blob=state?await savePackage(state,paper):await exportNewDocx(paper)
+  if(!state || state.type==='docx'){
+   await validateDocxTables(blob,paper)
+   if(state?.type==='docx'&&state.nativeValidated)blob=await saveWordNative(new Blob([state.originalBytes]),blob)
+   await validateWordFile(blob)
+  }else if(state?.type==='hwpx'){
+   const check=await openNativeHwp(blob);check.free()
+  }
+  return blob
 }
 $('saveFile').onclick=async()=>{
   const b=$('saveFile');b.disabled=true;setStatus('문서 파일 생성 중…')
@@ -211,22 +227,26 @@ $('saveFile').onclick=async()=>{
 }
 async function loadFile(file){
   if(!file)return
-  const ext=file.name.split('.').pop().toLowerCase()
-  if(ext==='hwp')return toast('구형 HWP는 아직 편집을 지원하지 않습니다. 한컴오피스에서 HWPX로 변환 후 열어주세요.')
+  let ext=file.name.split('.').pop().toLowerCase()
   if(file.size>15*1024*1024)return toast('15MB 이하의 파일만 지원합니다.')
+  if(ext==='hwp'){
+   try{setStatus('HWP 원본 검증 및 HWPX 작업 사본 변환 중…');file=await convertLegacyHwp(file);ext='hwpx'}catch(e){setStatus('HWP 열기 실패');toast(e.message);return false}
+  }
   if(ext==='txt'){
     state=null;newDocumentKind='docx';paper.innerHTML='';const p=document.createElement('p');p.textContent=await file.text();paper.append(p)
   }else{
     setStatus('문서 구조 분석 중…')
     try{
+      if(ext==='docx')await validateWordFile(file)
       const parsed=await openPackage(file)
+      parsed.nativeValidated=ext==='docx'
       state=parsed;paper.innerHTML=parsed.html
-    }catch(e){setStatus('파일 열기 실패');return toast(e.message)}
+    }catch(e){setStatus('파일 열기 실패');toast(e.message);return false}
   }
   resetEditHistory();lastFocusedCell=null;aiUndoSnapshot=null;$('aiUndo').hidden=true;cloudId=null;referenceDocuments=[];$('filename').value=file.name.replace(/\.(docx|hwpx|txt)$/i,'')
   dirty=false;updateMode();updateWords();refreshDocumentMap();setStatus(file.name+' 열기 완료 · 제한 편집 모드')
   void restoreRememberedTemplate()
-  toast('파일을 열었습니다. 복잡한 서식은 저장 후 확인하세요.')
+  toast('파일을 열었습니다. 복잡한 서식은 원본 조판 및 저장 후 확인하세요.');return true
 }
 $('fileInput').onchange=async e=>{
   const file=e.target.files?.[0]
@@ -369,6 +389,7 @@ $('chatHistory').onclick=async()=>{
 const skillController=installSkills({paper,openModal,toast,getUser:user,listRecords:listSkillRecords,saveRecord:saveSkillRecord,deleteRecord:deleteSkillRecord})
 $('aiForm').onsubmit=async e=>{
   e.preventDefault()
+  const requestedParagraph=targetParagraph
   const prompt=$('aiPrompt').value.trim()
   if(!prompt)return
   const authToken=await token()
@@ -377,7 +398,7 @@ $('aiForm').onsubmit=async e=>{
   const {skill,payload:activeSkill}=await skillController.prepare(prompt)
   if($('aiSend').disabled)return
   const requestFillMode=skill?'strict':fillMode
-  const selectedText=recentSelection||''
+  const selectedText=requestedParagraph?.text||recentSelection||''
   // Only explicitly selected, authenticated user's documents become AI context.
   const selectedReferences=referenceSnapshot.slice(0,3)
   const referenceText=selectedReferences.map(r=>'[참고 문서: '+r.name+']\n'+r.text).join('\n\n')
@@ -548,7 +569,7 @@ $('aiForm').onsubmit=async e=>{
     pendingTableEdits=pendingTableSnapshot?validateTableEdits(pendingTableSnapshot,completed.edits):[]
     const sources=new Map(completed.edits.map(e=>[e.cellId,e.source]))
     for(const edit of pendingTableEdits)edit.source=sources.get(edit.cellId)||edit.source
-    pendingProposal=String(data.suggestion||'')
+    pendingProposal=String(data.suggestion||'');pendingParagraph=requestedParagraph
     $('aiApply').disabled = Boolean(requestedTableFill && !pendingTableEdits.length)
     if(pendingTableEdits.length){
       const description=pendingTableEdits.map(e=>e.label+(isUnverifiedDraft(e.source)?' [예시·초안]':' [제공 정보]')+' : '+(e.before||'(빈칸)')+' → '+e.value).join('\n')
@@ -602,7 +623,14 @@ function applyAIProposal(selectedOnly=false){
     return
   }
   if(!pendingProposal)return toast('적용할 수정안이 없습니다.')
-  if(state)return toast('원본 DOCX/HWPX의 표 외 텍스트 자동 삽입은 제한됩니다.')
+  if(state){
+   if(!pendingParagraph||pendingParagraph.state!==state||pendingParagraph.revision!==editRevision)return toast('원본 문서에서는 수정할 일반 문단 전체를 선택한 뒤 다시 AI에게 요청하세요.')
+   const block=paper.querySelector('p[data-bind="'+pendingParagraph.id+'"]')
+   if(!block||block.innerText!==pendingParagraph.text)return toast('문단이 변경되어 적용하지 않았습니다.')
+   const blocks=proposalBlocks(),chosen=selectedOnly?selectedEdits(blocks,[...$('aiEditChoices').querySelectorAll('input:checked')].map(el=>el.value)):blocks
+   if(chosen.length!==1||chosen[0].querySelector('table,img,ul,ol')||!chosen[0].textContent.trim())return toast('원본 보호를 위해 일반 문단 한 개의 텍스트 제안만 적용할 수 있습니다.')
+   const before=paper.innerHTML;block.textContent=chosen[0].textContent;pendingProposal='';$('aiPreview').hidden=true;targetParagraph=null;pendingParagraph=null;markDirty();captureAIUndo(before);toast('원본 문단을 수정했습니다.');return
+  }
   const blocks=proposalBlocks(),chosen=selectedOnly?selectedEdits(blocks,[...$('aiEditChoices').querySelectorAll('input:checked')].map(el=>el.value)):blocks
   if(!chosen.length)return toast('적용할 항목을 선택하세요.')
   const before=paper.innerHTML,html=chosen.map(el=>el.outerHTML).join(''),selection=window.getSelection()
@@ -861,7 +889,7 @@ async function showVersions(row){
 function setAIPanel(hidden){document.body.classList.toggle('ai-hidden',hidden);$('showAI').setAttribute('aria-expanded',String(!hidden));try{localStorage.setItem('milosoft-ai-hidden',hidden?'1':'0')}catch{}}
 $('toggleAI').onclick=()=>setAIPanel(true)
 $('showAI').onclick=()=>setAIPanel(false)
-try{setAIPanel(localStorage.getItem('milosoft-ai-hidden')==='1');const width=Number(localStorage.getItem('milosoft-ai-width'));if(width>=25&&width<=55)$('mainLayout').style.setProperty('--ai-panel-width',width+'%')}catch{}
+try{setAIPanel(localStorage.getItem('milosoft-ai-hidden')===null?window.matchMedia('(max-width:680px)').matches:localStorage.getItem('milosoft-ai-hidden')==='1');const width=Number(localStorage.getItem('milosoft-ai-width'));if(width>=25&&width<=55)$('mainLayout').style.setProperty('--ai-panel-width',width+'%')}catch{}
 const splitter=$('aiSplitter');let resizingAI=false
 splitter.addEventListener('pointerdown',e=>{if(e.button!==0)return;resizingAI=true;splitter.setPointerCapture(e.pointerId);e.preventDefault()})
 splitter.addEventListener('pointermove',e=>{if(!resizingAI)return;const bounds=$('mainLayout').getBoundingClientRect(),width=Math.max(25,Math.min(55,(e.clientX-bounds.left)/bounds.width*100));$('mainLayout').style.setProperty('--ai-panel-width',width+'%')})
@@ -1144,6 +1172,10 @@ refreshDocumentMap()
 
 
 
+ installProTools({paper,getKind:()=>state?.type||newDocumentKind,getBlob:blobForSave,getState:()=>state,markDirty,filename:fileName,toast,openModal,download,
+  applyNative:async(blob)=>{const id=cloudId,name=fileName();const previousState=state;if(!await loadFile(new File([blob],safeFilename(name,'hwpx'),{type:'application/hwp+zip'})))throw Error('편집 결과를 열지 못했습니다.');if(previousState)cloudId=id;dirty=true;setStatus('전문 편집 결과 적용 · 저장 필요')},
+  openAI:prompt=>{setAIPanel(false);$('aiPrompt').value=prompt;$('aiPrompt').focus()},
+  inspect:()=>{const review=inspectDocument(paper);openModal('<h2>문서 검사</h2><pre id="proReview" class="pro-result"></pre>');$('proReview').textContent=review.issues.length?review.issues.map(x=>x.location+' · '+x.detail).join('\n'):'필수 항목 검토 결과: 감지된 문제 없음. 실제 제출 전 확인하세요.'},compare:compareHistory})
  // Landing page deep links reuse the original editor and authenticated document list.
  const homeParams=new URLSearchParams(location.search),homeAction=homeParams.get('action'),recentId=homeParams.get('id')
  function consumeHomeAction(){history.replaceState(null,'',location.pathname)}
@@ -1152,7 +1184,7 @@ refreshDocumentMap()
    if(restoredLocalDraft&&!confirm('이 브라우저에 임시 문서가 있습니다. 새 문서로 바꿀까요? 취소하면 기존 문서를 유지합니다.')){consumeHomeAction();return}
    $('newDocument').click();newDocumentKind=homeAction==='hangul'?'hwpx':'docx';paper.innerHTML='<h1>새 문서</h1><p><br></p>';resetEditHistory();updateMode();markDirty();dirty=false;setStatus(newDocumentKind.toUpperCase()+' 새 문서 준비 완료');consumeHomeAction();return
   }
-  if(homeAction==='open'){openModal('<h2>기존 파일 열기</h2><p>DOCX·HWPX·TXT 파일을 선택하세요. 구형 HWP는 HWPX로 변환 후 이용할 수 있습니다.</p><button type="button" class="primary" id="homeChooseFile">파일 선택</button>');$('homeChooseFile').onclick=()=>{$('modal').close();$('fileInput').click()};consumeHomeAction();return}
+  if(homeAction==='open'){openModal('<h2>기존 파일 열기</h2><p>DOCX·HWP·HWPX·TXT 파일을 선택하세요. HWP는 안전 검증 후 HWPX 작업 사본으로 열립니다.</p><button type="button" class="primary" id="homeChooseFile">파일 선택</button>');$('homeChooseFile').onclick=()=>{$('modal').close();$('fileInput').click()};consumeHomeAction();return}
   if(homeAction==='templates'){$('templates').click();consumeHomeAction();return}
   if(['pdf','skills'].includes(homeAction)){window.dispatchEvent(new CustomEvent('milosoft:milo-action',{detail:{action:homeAction==='pdf'?'miloPdf':'miloSkills'}}));consumeHomeAction();return}
  }
