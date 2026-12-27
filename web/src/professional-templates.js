@@ -1,6 +1,7 @@
 // Versioned, document-native layouts. Shared DB records retain their IDs and fields.
 import {DEFAULT_TEMPLATES} from './template-library.js'
 import {extractLabeledValues,identifyFormLabel,proposeLabeledForm} from './form-autofill.js'
+import {completeProfessionalFields,parseQuoteMoney,parseQuoteQuantity} from './professional-completion.js'
 export const TEMPLATE_LAYOUT_VERSION=2
 const f=(label,kind='narrative',hint='')=>({label,kind,hint})
 const date=l=>f(l,'date'),person=l=>f(l,'personal'),num=l=>f(l,'numeric'),manual=l=>f(l,'manual')
@@ -175,20 +176,35 @@ export function captureProfessionalTemplate(root){
   const t={cellId,fieldKey:key,kind:d.templateKind,label:d.templateLabel,rowLabel:d.templateLabel,columnHeader:d.templateSection,tableTitle:title.textContent,address:d.templateSection+' / '+d.templateLabel,current,editable:true,hint:d.templateHint}
   fields.push(t);elements.set(cellId,e)
  }
+ // Include all signature/approval boxes in the completion count, but never send
+ // them to the model or treat generated text as a signature or approval.
+ for(const [i,e] of [...root.querySelectorAll('[data-template-manual]')].entries()){
+  if(e.querySelector('table,img'))continue
+  const label=e.dataset.templateManual,cellId='t1r'+(i+1)+'c0'
+  fields.push({cellId,fieldKey:'m'+(i+1),kind:'approval',label,rowLabel:label,columnHeader:'확인·결재',tableTitle:title.textContent,address:'확인·결재 / '+label,current:read(e),editable:true})
+  elements.set(cellId,e)
+ }
  const targets=fields.filter(t=>!t.current)
  return {recognized:true,professional:true,title:title.textContent,purpose:spec?.purpose||'문서 목적과 항목에 맞게 전문적인 초안을 작성한다.',targets,fields,elements,totalAvailable:targets.length}
 }
-export function professionalPrompt(snapshot,prompt){
- const hints=snapshot.targets.filter(t=>t.kind==='narrative').map(t=>t.label+(t.hint?' — '+t.hint:'')).join('\n')
- return (String(prompt).slice(0,2400)+'\n\n[선택 양식: '+snapshot.title+' / 전문 작성 기준]\n'+snapshot.purpose+'\n각 입력 영역의 목적을 구분하고 구체적이며 실무적인 한국어 초안을 작성한다. 동일 문구를 반복하지 말고 이미 작성된 내용과 양식 구조를 보존한다. 실제 인물·금액·날짜·실적·법적 합의는 사용자 제공 사실만 사용한다. 확인되지 않은 사실 대신 확인할 사항, 가정, 제안 또는 계획을 명시하고 서명·승인·날인은 작성하지 않는다. 각 narrative fieldKey에 해당 내용만 작성하고 제목/마크다운 표를 넣지 않는다.\n'+hints).slice(0,3990)
+export function professionalPrompt(snapshot,prompt,mode='sample'){
+ const hints=snapshot.targets.filter(t=>t.kind!=='approval').map(t=>t.label+' ('+t.kind+')'+(t.hint?' — '+t.hint:'')).join('\n')
+ const protectedRule=mode==='strict'?'신원·금액·일정은 제공 정보에 근거한 경우만 작성한다. 미확인 정보는 확인이 필요한 사항으로 설명한다.':'확정 정보가 없는 경우에도 실무적으로 사용할 수 있는 검토용 예시를 구체적으로 제안한다. 예시 금액과 수량은 일관되게 하고 실제 신원·거래·증빙을 지어내지 않는다. 모든 예시가 사실이 아니라 가정임을 명시한다.'
+ return (String(prompt).slice(0,2400)+'\n\n[선택 양식: '+snapshot.title+' / 전문 전체 자동작성 기준]\n'+snapshot.purpose+'\n각 입력 영역의 목적을 구분하고 구체적이며 실무적인 한국어 초안을 작성한다. 기존 내용과 양식 구조 및 사용자 제공 사실을 그대로 보존한다. '+protectedRule+' 모든 전달된 fieldKey에 1개 값을 반환한다. 동일 문구를 반복하지 않는다. 실제 서명·날인·승인·결재를 생성하지 않는다. 제목이나 마크다운 표를 넣지 않는다.\n'+hints).slice(0,3990)
 }
 export function proposeProfessionalValues(snapshot,prompt,options={}){
  const values=extractLabeledValues(prompt,options),out=[]
  for(const t of snapshot.targets){
+  if(t.kind==='approval')continue
   const label=t.rowLabel.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')
   const match=new RegExp('(?:^|[\\n;,，])\\s*(?:[-•]\\s*)?'+label+'\\s*(?:[:：=]|은|는)\\s*([^\\n;]+)','m').exec(prompt)
   const alias=identifyFormLabel(t.rowLabel)
   let value=match?.[1]?.split(/[,，]\s*(?=[가-힣][가-힣\s]{0,22}(?:[:：=]|은|는)\s)/)[0]?.trim()|| (alias?values.get(alias.key):'')
+  if(!value&&snapshot.title==='견적서'){
+   const numeric=t.label==='수량'?/(?:수량|수량은|수량이)\s*[:：=]?\s*([\d,.]+\s*(?:개|건|식|세트|대|명)?)/:t.label==='단가'?/(?:단가|단가는|개당)\s*[:：=]?\s*([\d,.]+\s*(?:천만원|백만원|십만원|억원|만원|천원|원)|[일이삼사오육칠팔구십백천만억]+\s*원?)/:null
+   const found=numeric?.exec(prompt)?.[1]?.trim()
+   if(found&&(t.label==='수량'?parseQuoteQuantity(found):parseQuoteMoney(found))!==null)value=found
+  }
   if(value&&t.kind==='date'&&/^(오늘|금일)$/.test(value))value=options.today
   if(value&&value.length<=1000&&!/^(작성해|채워|입력해|알아서)/.test(value))out.push({cellId:t.cellId,value,source:'사용자 제공 정보'})
  }
@@ -196,12 +212,6 @@ export function proposeProfessionalValues(snapshot,prompt,options={}){
  const totals=proposeLabeledForm({...snapshot,targets:snapshot.targets.filter(t=>/^(합계|총액|총금액)$/.test(t.rowLabel))},prompt,options)
  return [...out,...totals.filter(t=>!out.some(e=>e.cellId===t.cellId))]
 }
-export function completeProfessionalDraft(snapshot,direct=[],generated=[]){
- const targets=new Map(snapshot.targets.map(t=>[t.cellId,t])),accepted=new Map()
- for(const [entries,verified] of [[direct,true],[generated,false]])for(const e of entries){
-  const t=targets.get(e.cellId),v=typeof e.value==='string'?e.value.trim():''
-  if(!t||t.current||accepted.has(e.cellId)||!v||v.length>1000||(!verified&&t.kind!=='narrative'))continue
-  accepted.set(e.cellId,{cellId:e.cellId,value:v,source:verified?'사용자 제공 정보':'AI 초안 (검토 필요)'})
- }
- return {edits:snapshot.targets.filter(t=>accepted.has(t.cellId)).map(t=>accepted.get(t.cellId)),examples:0,missing:snapshot.targets.length-accepted.size}
+export function completeProfessionalDraft(snapshot,direct=[],generated=[],options={}){
+ return completeProfessionalFields(snapshot,direct,generated,options)
 }

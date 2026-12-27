@@ -74,6 +74,9 @@ function refreshDocumentMap(){
   if(info)info.textContent='표 '+mapped.tables.length+'개 · 빈 셀 '+mapped.blankCells.length+'개'
   const form=captureProfessionalTemplate(paper),context=$('professionalTemplateContext')
   if(context){context.hidden=!form; $('professionalTemplateName').textContent=form?form.title+' · 빈 입력 영역 '+form.targets.length+'개':'';$('professionalAutoFill').disabled=!form?.targets.length}
+  const strictOption=$('aiFillMode')?.querySelector('option[value="strict"]')
+  if(strictOption)strictOption.textContent=form?'실제 정보 우선 · 미확정 상태 표시':'실제 정보 우선 · 미확인 항목 비움'
+
 
 }
 function scheduleDocumentMap(){
@@ -330,7 +333,7 @@ function showTemplateLibrary(){
 $('templates').onclick=showTemplateLibrary
 $('professionalAutoFill').onclick=()=>{
  const form=captureProfessionalTemplate(paper);if(!form)return
- $('aiPrompt').value=form.title+' 양식의 모든 빈 입력 영역을 전문적으로 자동작성해 줘.\n주제 및 요청: '
+ $('aiPrompt').value=form.title+' 양식의 모든 빈 입력 영역을 전문적으로 자동작성해 줘. 부족한 정보는 검토용 예시로 완성하고 결재·서명은 미확정 상태로 표시해 줘.\n주제 및 요청: '
  $('aiPrompt').focus();$('aiPrompt').setSelectionRange($('aiPrompt').value.length,$('aiPrompt').value.length)
 }
 function renderModelChoices(){
@@ -414,7 +417,8 @@ $('aiForm').onsubmit=async e=>{
   // Only explicitly selected, authenticated user's documents become AI context.
   const selectedReferences=referenceSnapshot.slice(0,3)
   const referenceText=selectedReferences.map(r=>'[참고 문서: '+r.name+']\n'+r.text).join('\n\n')
-  const businessProfile=user()?profileContext(loadProfile(user().uid,localStorage)):''
+  const companyProfile=user()?loadProfile(user().uid,localStorage):{}
+  const businessProfile=user()?profileContext(companyProfile):''
   const businessContext=businessProfile?'\n\n[사용자 등록 기업 정보 - 실제 정보 확인 필요]\n'+businessProfile.slice(0,1800):''
   // The dedicated six-field report engine is preserved; other forms use
   // semantic cell coordinates and a combined user-approved preview.
@@ -425,6 +429,7 @@ $('aiForm').onsubmit=async e=>{
   const reviewOnly=skill?.id==='document-review'
   const forceBody=reviewOnly||sectionBody||newSkillDraft
   const professional=!state&&!forceBody&&isSemanticFillIntent(prompt)?captureProfessionalTemplate(paper):null
+  const effectiveFillMode=professional?fillMode:requestFillMode
   const genericFormMode=Boolean(professional)||(!forceBody&&!crossTableRequest&&Boolean(labeledForm?.recognized && isSemanticFillIntent(prompt)))
   const report=!forceBody&&!genericFormMode&&!crossTableRequest&&isReportFillRequest(prompt)?captureBusinessReport(paper):null
   const reportMode=Boolean(report?.recognized)
@@ -445,14 +450,14 @@ $('aiForm').onsubmit=async e=>{
     directEdits.push(...remapLabeledEdits(snapshot,labeledForm,prompt,{today,profile:reportProfile}).filter(e=>!supplied.has(e.cellId)))
   }
   const directFieldCount=directEdits.length
-  const completionOptions={mode:requestFillMode,today,profile:reportProfile||{},prompt}
+  const completionOptions={mode:effectiveFillMode,today,profile:reportProfile||{},companyProfile,prompt}
   addMessage('user',prompt)
   if(professional&&!requestedTableFill){addMessage('assistant',''+professional.title+' 양식에는 비어 있는 AI 작성 영역이 없습니다. 기존 내용과 서명을 보호했습니다.');return}
-  if(skill)addMessage('assistant','선택된 AI 스킬: '+skill.title+(activeSkill.guidance?' · PDF 작성요령 연결':'')+' · 실제 정보 우선')
+  if(skill)addMessage('assistant','선택된 AI 스킬: '+skill.title+(activeSkill.guidance?' · PDF 작성요령 연결':'')+(professional&&effectiveFillMode==='sample'?' · 양식별 검토용 예시 보완':' · 실제 정보 우선'))
   $('aiPrompt').value='';$('aiSend').disabled=true;$('aiStatus').textContent='AI 요청 중…'
   try{
     // Explicit logical table coordinates require no model guessing: user-provided values are validated locally.
-    if(requestedTableFill && directEdits.length && /표\s*\d+\s*\d+\s*행\s*\d+\s*열\s*[:：=]/.test(prompt)){
+    if(!professional&&requestedTableFill && directEdits.length && /표\s*\d+\s*\d+\s*행\s*\d+\s*열\s*[:：=]/.test(prompt)){
       pendingTableEdits=validateTableEdits(pendingTableSnapshot,directEdits)
       pendingProposal=''
       $('aiApply').disabled=pendingTableEdits.length===0
@@ -464,7 +469,9 @@ $('aiForm').onsubmit=async e=>{
       return
     }
     if(genericFormMode&&requestedTableFill){
-      const chunks=splitSemanticBatches(professional?snapshot.targets.filter(t=>t.kind==='narrative'&&!directEdits.some(e=>e.cellId===t.cellId)):snapshot.targets,professional?8:20)
+      const candidates=professional?snapshot.targets.filter(t=>t.kind!=='approval'&&(effectiveFillMode==='sample'||t.kind==='narrative')&&!directEdits.some(e=>e.cellId===t.cellId)):snapshot.targets
+      const chunks=splitSemanticBatches(candidates,professional?16:20)
+      const firstBatchCount=chunks.length
       const generated=[]
       const errors=[]
       for(let index=0;index<chunks.length;index++){
@@ -473,7 +480,7 @@ $('aiForm').onsubmit=async e=>{
           const response=await fetch('/api/ai',{method:'POST',
             headers:{'Content-Type':'application/json',Authorization:'Bearer '+authToken},
             body:JSON.stringify({
-              model:selectedModel,modelId:currentModelId(),mode:'labeled',skill:activeSkill,draftMode:professional?'strict':requestFillMode,professionalTemplate:!!professional,prompt:professional?professionalPrompt(professional,prompt+'\n오늘 날짜: '+today):prompt+'\n오늘 날짜: '+today,selectedText,
+              model:selectedModel,modelId:currentModelId(),mode:'labeled',skill:activeSkill,draftMode:requestFillMode,professionalTemplate:!!professional,prompt:professional?professionalPrompt(professional,prompt+'\n오늘 날짜: '+today,effectiveFillMode):prompt+'\n오늘 날짜: '+today,selectedText,
               documentText:(paper.innerText.slice(0,14500)+'\n\n'+referenceText.slice(0,5500)+businessContext).slice(0,24000),
               providerKey:sessionKeys[selectedModel]||'',tableCells:chunks[index]
             })})
@@ -488,9 +495,16 @@ $('aiForm').onsubmit=async e=>{
             }
           }
         }catch(error){errors.push('묶음 '+(index+1)+': '+error.message)}
+        // One targeted retry for a successful but incomplete narrative response.
+        // An unavailable provider still receives a complete local reviewed draft.
+        if(professional&&index===firstBatchCount-1&&!errors.length){
+          const covered=new Set(generated.map(e=>e.cellId))
+          const omitted=candidates.filter(t=>t.kind==='narrative'&&!covered.has(t.cellId))
+          chunks.push(...splitSemanticBatches(omitted,16))
+        }
       }
       const directIds=new Set(directEdits.map(e=>e.cellId))
-      const completed=professional?completeProfessionalDraft(snapshot,directEdits,generated):completeDraft(snapshot,directEdits,generated.filter(e=>!directIds.has(e.cellId)),completionOptions)
+      const completed=professional?completeProfessionalDraft(snapshot,directEdits,generated,completionOptions):completeDraft(snapshot,directEdits,generated.filter(e=>!directIds.has(e.cellId)),completionOptions)
       pendingTableEdits=validateTableEdits(snapshot,completed.edits)
       const sourceById=new Map(completed.edits.map(e=>[e.cellId,e.source]))
       for(const edit of pendingTableEdits)edit.source=sourceById.get(edit.cellId)||edit.source
@@ -498,18 +512,21 @@ $('aiForm').onsubmit=async e=>{
       const missing=formRemaining(snapshot,pendingTableEdits)
       const exampleCount=pendingTableEdits.filter(e=>isUnverifiedDraft(e.source)).length
       const addresses=new Map(snapshot.targets.map(t=>[t.cellId,t.address]))
+      const warnings=professional?completed.warnings||[]:[]
       $('aiPreviewText').textContent=
-        (pendingTableEdits.map(e=>e.label+' ['+(addresses.get(e.cellId)||e.cellId)+']'+(isUnverifiedDraft(e.source)?' [예시·초안 확인]':' [제공 정보]')+'\n  → '+e.value).join('\n\n')
+        (pendingTableEdits.map(e=>e.label+' ['+(addresses.get(e.cellId)||e.cellId)+']'+(professional?' ['+e.source+']':isUnverifiedDraft(e.source)?' [예시·초안 확인]':' [제공 정보]')+'\n  → '+e.value).join('\n\n')
         ||'확인된 입력값이 없습니다.')+
-        (exampleCount?'\n\n예시값 '+exampleCount+'개는 실제 정보를 확인한 후 수정해 주세요.':'')+
-        (missing.length?'\n\n추가 확인 필요 ('+missing.length+'개): '+missing.join(' · '):'')+
-        (errors.length?'\n\nAI 요청 오류: '+errors.join(' / '):'')
+        (exampleCount?'\n\n검토 대상 '+exampleCount+'개는 실제 정보를 확인한 후 수정해 주세요.':'')+
+        (missing.length?'\n\n입력 보류 ('+missing.length+'개): '+missing.join(' · '):professional?'\n\n빈칸 검사 완료 · '+snapshot.targets.length+'개 입력 영역 전부 준비':'')+
+        (warnings.length?'\n\n계산 검증: '+warnings.join(' / '):'')+
+        (errors.length?'\n\nAI 요청 오류: '+errors.join(' / ')+(professional?' · 누락 영역은 검토용 예시로 보완했습니다.':''):'')
       $('aiApply').textContent=(professional?professional.title+' ':'양식 ')+pendingTableEdits.length+'개 항목 일괄 적용'
       $('aiApply').disabled=pendingTableEdits.length===0
       $('aiPreview').hidden=false;showAIEditChoices()
       addMessage('assistant',(professional?professional.title+' 전문 작성 · ':'양식 ')+snapshot.targets.length+'개 빈칸을 인식하고 '+pendingTableEdits.length+
-        '개 입력안을 준비했어. AI 초안 '+exampleCount+'개는 실제 정보로 검토·수정해 줘. 기존 값과 양식 구조는 유지하며 승인 시 한 번에 적용해.'+
-        (missing.length?' 입력되지 않은 항목: '+missing.join(' · '):'')+(errors.length?' AI 요청 오류: '+errors.join(' / '):''))
+        '개 입력안을 준비했어. 검토 대상 '+exampleCount+'개는 실제 정보로 확인해 줘. 기존 값과 양식 구조는 유지하며 승인 시 한 번에 적용해.'+
+        (missing.length?' 입력 보류: '+missing.join(' · '):professional?' 빈칸 검사 완료 (누락 0개).':'')+
+        (warnings.length?' 계산 검증: '+warnings.join(' / '):'')+(errors.length?' AI 요청 오류: '+errors.join(' / ')+(professional?' · 기본 예시로 보완했어.':''):''))
       return
     }
     if(semanticMode&&requestedTableFill){
@@ -607,8 +624,8 @@ $('aiForm').onsubmit=async e=>{
     }
     $('aiPreview').hidden=false;showAIEditChoices()
   }catch(err){
-    if(requestedTableFill && (directEdits.length||requestFillMode==='sample')){
-      const completed=completeDraft(snapshot,directEdits,[],completionOptions)
+    if(requestedTableFill && (professional||directEdits.length||requestFillMode==='sample')){
+      const completed=professional?completeProfessionalDraft(snapshot,directEdits,[],completionOptions):completeDraft(snapshot,directEdits,[],completionOptions)
       pendingTableEdits=validateTableEdits(pendingTableSnapshot,completed.edits)
       const sources=new Map(completed.edits.map(e=>[e.cellId,e.source]))
       for(const edit of pendingTableEdits)edit.source=sources.get(edit.cellId)||edit.source
@@ -630,13 +647,14 @@ function applyAIProposal(selectedOnly=false){
   if(pendingTableEdits.length){
     const chosen=selectedOnly?selectedEdits(pendingTableEdits,[...$('aiEditChoices').querySelectorAll('input:checked')].map(el=>el.value)):pendingTableEdits
     if(!chosen.length)return toast('적용할 항목을 선택하세요.')
-    const before=paper.innerHTML,reviewCount=chosen.filter(x=>isUnverifiedDraft(x.source)).length
+    const before=paper.innerHTML,reviewCount=chosen.filter(x=>isUnverifiedDraft(x.source)).length,wasProfessional=Boolean(pendingTableSnapshot?.professional)
     const applied=applyTableEdits(chosen)
     if(applied){
       pendingTableEdits=[];pendingTableSnapshot=null;pendingProposal='';$('aiPreview').hidden=true
       markDirty();refreshDocumentMap();captureAIUndo(before)
       if(reviewCount)setNotice('예시·AI 초안 '+reviewCount+'개가 포함된 문서입니다. 실제 제출·결재 전에 내용을 확인하세요.')
-      toast(applied+'개 입력 영역을 적용했습니다.'+(applied<chosen.length?' 변경된 영역은 제외했습니다.':''))
+      const remaining=wasProfessional?captureProfessionalTemplate(paper)?.targets.length:null
+      toast(applied+'개 입력 영역을 적용했습니다.'+(applied<chosen.length?' 변경된 영역은 제외했습니다.':'')+(remaining===0?' · 전체 자동완성 완료 (빈칸 0개)':remaining>0?' · 남은 빈칸 '+remaining+'개':''))
     }else toast('표가 수정되어 적용하지 않았습니다. 다시 AI에게 요청하세요.')
     return
   }
@@ -1055,7 +1073,7 @@ document.querySelector('.models')?.after(fillControls)
 $('aiFillMode').value=fillMode
 $('aiFillMode').onchange=()=>{
   fillMode=$('aiFillMode').value==='strict'?'strict':'sample'
-  toast(fillMode==='sample'?'전체 자동완성: 부족한 정보에 예시값을 제안합니다.':'실제 정보 우선: 확인되지 않은 항목을 비워 둡니다.')
+  toast(fillMode==='sample'?'전체 자동완성: 부족한 정보에 예시값을 제안합니다.':captureProfessionalTemplate(paper)?'실제 정보 우선: 미확인 값은 미확정 상태로 표시합니다.':'실제 정보 우선: 확인되지 않은 항목을 비워 둡니다.')
 }
 
 function templateStatus(message){
