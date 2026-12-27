@@ -43,23 +43,41 @@ function exampleFor(t,{today='',profile={},prompt=''}={}){
  if(explicitSkip.test(label))return '승인 전 — 별도 확인 필요 (예시)'
  return '검토용 내용 작성 예시 — '+(trim(t.rowLabel||t.columnHeader).slice(0,35)||'세부 항목')+' 확인 후 수정'
 }
+// Field metadata is authoritative; older coordinate/report snapshots may omit kind.
+const protectedKinds=new Set(['date','personal','numeric','approval'])
+const protectedKeys=new Set(['date','author','assignee','department','amount','company'])
+function requiresVerifiedValue(target){
+ const key=target.baseKey||target.fieldKey||''
+ const label=trim([target.rowLabel,target.columnHeader,target.rowLabel||target.columnHeader?'':target.label].filter(Boolean).join(' '))
+ return protectedKinds.has(target.kind)||protectedKeys.has(key)||
+   /(?:작성일|보고일|신청일|품의일|날짜|일자|기간|기한|납기|완료일|마감일|부서|소속|기안자|담당자|작성자|신청인|신청자|대표자|성명|이름|발신인|수신인|회사명|기업명|상호|법인명|전화|연락처|휴대폰|팩스|이메일|전자우편|주소|소재지|계좌|주민등록|사업자등록번호|식별번호|서명|날인|인감|결재|승인|확인란|금액|예산|매출|비용|원가|단가|합계|총액|수량|실적|성장률|목표치|비율|정량|점수|통계)/.test(label)
+}
 export function completeDraft(snapshot,direct=[],generated=[],{mode='sample',today='',profile={},prompt=''}={}){
  if(!snapshot?.targets)return {edits:[],examples:0,missing:0}
  const targets=new Map(snapshot.targets.map(t=>[t.cellId,t]))
  const accepted=new Map()
- for(const [index,entry] of [...direct,...generated].entries()){
+ const eligible=t=>t&&t.editable!==false&&!trim(t.current)
+ function accept(entry,verified){
   const t=targets.get(entry?.cellId)
   const value=typeof entry?.value==='string'?entry.value.trim():''
-  if(!t||t.current||!value||value.length>1000||accepted.has(entry.cellId))continue
-  // Model output cannot invent identity, financial facts, approvals, or dates.
-  // These must come from the user, current date, or explicitly marked placeholders.
-  if(mode==='strict' && index>=direct.length && (['date','personal','numeric','approval'].includes(t.kind)||
-      ['date','author','department','amount'].includes(t.baseKey||t.fieldKey)))continue
-  accepted.set(t.cellId,{cellId:t.cellId,value,source:entry.source||'AI 초안 (검토 필요)'})
+  if(!eligible(t)||!value||value.length>1000||accepted.has(entry.cellId))return
+  // Provider text cannot become a verified identity, amount, date or approval.
+  // Explicit user values always win; AI narrative remains an unverified draft.
+  if(!verified&&requiresVerifiedValue(t))return
+  accepted.set(t.cellId,{cellId:t.cellId,value,source:verified?(entry.source||'사용자 제공 정보'):'AI 초안 (검토 필요)'})
+ }
+ for(const entry of direct)accept(entry,true)
+ for(const entry of generated)accept(entry,false)
+ // Sample completion always proposes missing eligible fields, not actual facts.
+ // Strict mode intentionally leaves unknown cells blank.
+ if(mode==='sample')for(const t of snapshot.targets){
+  if(!eligible(t)||accepted.has(t.cellId))continue
+  const value=exampleFor(t,{today,profile,prompt})
+  if(value)accepted.set(t.cellId,{cellId:t.cellId,value,source:sample})
  }
  const edits=snapshot.targets.filter(t=>accepted.has(t.cellId)).map(t=>accepted.get(t.cellId))
  return {edits,examples:edits.filter(e=>e.source===sample).length,
-  missing:snapshot.targets.filter(t=>!accepted.has(t.cellId)).length}
+  missing:snapshot.targets.filter(t=>eligible(t)&&!accepted.has(t.cellId)).length}
 }
 export function isUnverifiedDraft(source){
  return /예시|AI 초안|검토/.test(String(source||''))

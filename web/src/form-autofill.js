@@ -139,3 +139,14 @@ export function formRemaining(snapshot,edits){
  const set=new Set((edits||[]).map(e=>e.cellId));
  return (snapshot?.targets||[]).filter(t=>!set.has(t.cellId)).map(t=>t.label);
 }
+
+// Reuse explicit labeled values on a multi-table semantic snapshot by DOM
+// identity, never by a guessed model coordinate.
+export function remapLabeledEdits(snapshot,labeledSnapshot,prompt,options={}){
+ if(!snapshot?.elements||!labeledSnapshot?.elements)return []
+ const targetByElement=new Map(snapshot.targets.filter(t=>!t.current).map(t=>[snapshot.elements.get(t.cellId),t]))
+ return proposeLabeledForm(labeledSnapshot,prompt,options).flatMap(edit=>{
+  const target=targetByElement.get(labeledSnapshot.elements.get(edit.cellId))
+  return target?[{...edit,cellId:target.cellId}]:[]
+ })
+}

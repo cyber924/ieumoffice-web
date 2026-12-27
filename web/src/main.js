@@ -14,7 +14,7 @@ import {exportNewDocx,validateDocxTables} from './docx-export.js'
 import {installRibbon} from './editor-pro.js'
 import {captureTableTargets,validateTableEdits,applyTableEdits,inferTableValues} from './table-ai.js'
 import {captureBusinessReport,isReportFillRequest,proposeBusinessReport,reportMissingFields} from './business-report.js'
-import {captureLabeledForm,proposeLabeledForm,formRemaining} from './form-autofill.js'
+import {captureLabeledForm,proposeLabeledForm,formRemaining,remapLabeledEdits} from './form-autofill.js'
 import {AUTOFILL_MODES,completeDraft,isUnverifiedDraft} from './sample-autofill.js'
 import {readReportProfile,saveReportProfile,reportToday,proposeReportDefaults,missingReportProfileFields} from './report-profile.js'
 import {annotateCoordinates,semanticSnapshot,splitSemanticBatches,isSemanticFillIntent} from './document-map.js'
@@ -412,7 +412,7 @@ $('aiForm').onsubmit=async e=>{
   const newSkillDraft=Boolean(skill&&/새\s*문서|처음부터|본문\s*(?:작성|생성)/.test(prompt)&&!/(기존\s*표|빈칸|셀)/.test(prompt))
   const reviewOnly=skill?.id==='document-review'
   const forceBody=reviewOnly||sectionBody||newSkillDraft
-  const genericFormMode=!forceBody&&Boolean(labeledForm?.recognized && isSemanticFillIntent(prompt))
+  const genericFormMode=!forceBody&&!crossTableRequest&&Boolean(labeledForm?.recognized && isSemanticFillIntent(prompt))
   const report=!forceBody&&!genericFormMode&&!crossTableRequest&&isReportFillRequest(prompt)?captureBusinessReport(paper):null
   const reportMode=Boolean(report?.recognized)
   const semanticMode=!forceBody&&!reportMode&&!genericFormMode&&isSemanticFillIntent(prompt)
@@ -422,11 +422,15 @@ $('aiForm').onsubmit=async e=>{
   if(skill&&snapshot?.targets&&snapshot.elements){snapshot.targets=snapshot.targets.filter(t=>!snapshot.elements.get(t.cellId)?.closest('[data-pdf-guidance="true"]'))}
   const requestedTableFill=tableIntent && snapshot?.targets.some(t=>!t.current)
   pendingTableSnapshot=requestedTableFill?snapshot:null
-  pendingTableEdits=[]
+  pendingTableEdits=[];pendingProposal='';pendingParagraph=null;$('aiPreview').hidden=true
   const today=reportToday()
   const identity=user()
-  const reportProfile=(reportMode||genericFormMode)?readReportProfile(identity):null
+  const reportProfile=(reportMode||genericFormMode||(crossTableRequest&&semanticMode&&labeledForm?.recognized))?readReportProfile(identity):null
   const directEdits=requestedTableFill?(genericFormMode?proposeLabeledForm(snapshot,prompt,{today,profile:reportProfile}):(reportMode?proposeReportDefaults(snapshot,prompt,{today,profile:reportProfile}):inferTableValues(snapshot,prompt,{today}))):[]
+  if(requestedTableFill&&crossTableRequest&&semanticMode){
+    const supplied=new Set(directEdits.map(e=>e.cellId))
+    directEdits.push(...remapLabeledEdits(snapshot,labeledForm,prompt,{today,profile:reportProfile}).filter(e=>!supplied.has(e.cellId)))
+  }
   const directFieldCount=directEdits.length
   const completionOptions={mode:requestFillMode,today,profile:reportProfile||{},prompt}
   addMessage('user',prompt)
@@ -564,8 +568,8 @@ $('aiForm').onsubmit=async e=>{
       toast('AI가 표 후보 셀을 받지 못했습니다. 문서 안에 표가 있는지 확인해 주세요.')
     }
     const protectedIds=new Set(directEdits.map(x=>x.cellId))
-    const proposals=[...directEdits,...rawEdits.filter(x=>!protectedIds.has(x?.cellId))]
-    const completed=requestedTableFill?completeDraft(snapshot,proposals,[],completionOptions):{edits:[],examples:0}
+    const generatedEdits=rawEdits.filter(x=>!protectedIds.has(x?.cellId))
+    const completed=requestedTableFill?completeDraft(snapshot,directEdits,generatedEdits,completionOptions):{edits:[],examples:0}
     pendingTableEdits=pendingTableSnapshot?validateTableEdits(pendingTableSnapshot,completed.edits):[]
     const sources=new Map(completed.edits.map(e=>[e.cellId,e.source]))
     for(const edit of pendingTableEdits)edit.source=sources.get(edit.cellId)||edit.source
@@ -589,7 +593,7 @@ $('aiForm').onsubmit=async e=>{
     }
     $('aiPreview').hidden=false;showAIEditChoices()
   }catch(err){
-    if(requestedTableFill && directEdits.length){
+    if(requestedTableFill && (directEdits.length||requestFillMode==='sample')){
       const completed=completeDraft(snapshot,directEdits,[],completionOptions)
       pendingTableEdits=validateTableEdits(pendingTableSnapshot,completed.edits)
       const sources=new Map(completed.edits.map(e=>[e.cellId,e.source]))
@@ -600,7 +604,7 @@ $('aiForm').onsubmit=async e=>{
         $('aiApply').textContent='표 '+pendingTableEdits.length+'개 셀에 적용'
         $('aiApply').disabled=false
         $('aiPreview').hidden=false;showAIEditChoices()
-        addMessage('assistant','AI 호출 실패로 사용자 지정값 '+pendingTableEdits.length+'개만 준비했습니다. 실제 정보와 생성된 예시를 반드시 확인 후 적용해 주세요.')
+        addMessage('assistant','AI 호출 실패: '+err.message+' · 사용자 제공 정보 및 로컬 예시 '+pendingTableEdits.length+'개를 준비했습니다. 예시 '+completed.examples+'개는 실제 정보로 확인 후 적용해 주세요.')
       }else addMessage('assistant','요청이 완료되지 않았습니다: '+err.message)
     }else addMessage('assistant','요청이 완료되지 않았습니다: '+err.message)
   }

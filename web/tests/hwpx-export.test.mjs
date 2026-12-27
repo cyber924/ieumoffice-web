@@ -49,3 +49,20 @@ test('existing visible colored borders are preserved',async()=>{
  await load();const doc=HwpDocument.createEmpty();doc.createBlankDocument();doc.pasteHtml(0,0,0,'<table><tr><td style="border:1px solid #ff0000">내용</td></tr></table>');const input=doc.exportHwpx();doc.free()
  const blob=new Blob([input]);const output=await ensureHwpxTableBorders(blob);assert.equal(output,blob)
 })
+
+test('sample-autofilled six fields survive real HWPX export, table geometry and reopen',async()=>{
+ const {captureLabeledForm}=await import('../src/form-autofill.js')
+ const {completeDraft}=await import('../src/sample-autofill.js')
+ const {validateTableEdits,applyTableEdits}=await import('../src/table-ai.js')
+ const root=paper('<h1>품의서</h1><table>'+['작성일','부서','기안자','제목','요청금액','품의 내용'].map(label=>'<tr><th>'+label+'</th><td><br></td></tr>').join('')+'</table>')
+ const snapshot=captureLabeledForm(root)
+ const filled=completeDraft(snapshot,[],[],{mode:'sample',today:'2026년 12월 27일'})
+ const edits=validateTableEdits(snapshot,filled.edits)
+ assert.equal(applyTableEdits(edits),6)
+ const blob=await exportHwpx(root,load)
+ const bytes=new Uint8Array(await blob.arrayBuffer()),reopened=new HwpDocument(bytes)
+ try{assert.ok(reopened.pageCount()>0)}finally{reopened.free()}
+ const zip=await JSZip.loadAsync(bytes),xml=await zip.file('Contents/section0.xml').async('string')
+ assert.match(xml,/<hp:tbl\b/);assert.match(xml,/rowCnt="6"/);assert.match(xml,/colCnt="2"/)
+ assert.match(xml,/2026년 12월 27일/);assert.match(xml,/예산 검토 필요/);assert.match(xml,/홍길동/)
+})

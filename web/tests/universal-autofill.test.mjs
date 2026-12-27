@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {JSDOM} from 'jsdom'
-import {captureLabeledForm,proposeLabeledForm} from '../src/form-autofill.js'
+import {captureLabeledForm,proposeLabeledForm,remapLabeledEdits} from '../src/form-autofill.js'
 import {captureBusinessReport} from '../src/business-report.js'
 import {semanticSnapshot} from '../src/document-map.js'
 import {completeDraft,isUnverifiedDraft} from '../src/sample-autofill.js'
@@ -118,4 +118,41 @@ test('Previously unseen labels in a new two-column form receive review placehold
  const sign=snap.targets.find(t=>t.label==='서명란')
  const value=completed.edits.find(e=>e.cellId===sign.cellId).value
  assert.match(value,/승인 전/)
+})
+
+test('Legacy coordinate fields cannot be forged by model output or mislabeled as user data',()=>{
+ const root=paper(['부서','요청금액','서명란','본문'])
+ const snap=captureLabeledForm(root)
+ const legacy={...snap,targets:snap.targets.map(({kind,fieldKey,...target})=>target)}
+ const model=legacy.targets.map(t=>({cellId:t.cellId,value:'허위 주장',source:'사용자 제공 정보'}))
+ const strict=completeDraft(legacy,[],model,{mode:'strict'})
+ assert.equal(strict.edits.length,1)
+ assert.equal(strict.edits[0].cellId,legacy.targets[3].cellId)
+ assert.ok(isUnverifiedDraft(strict.edits[0].source))
+ const filled=completeDraft(legacy,[],model,{mode:'sample',today})
+ assert.equal(filled.edits.length,4)
+ assert.equal(filled.examples,3)
+ assert.match(filled.edits[2].value,/승인 전/)
+})
+test('Explicit labeled facts survive semantic multi-table mapping',()=>{
+ const root=paper(['작성일','부서','담당자','업무 내용'])
+ root.insertAdjacentHTML('beforeend','<table><tr><th rowspan="2">사업목표</th><th colspan="2">정량목표</th></tr><tr><td></td><td></td></tr></table>')
+ const labels=captureLabeledForm(root),snap=semanticSnapshot(root,{prompt:'모든 표를 채워 줘'})
+ const direct=remapLabeledEdits(snap,labels,'부서: 개발팀\n담당자: 테스트 작성자',{today})
+ assert.equal(direct.length,2)
+ const complete=completeDraft(snap,direct,[],{mode:'sample',today})
+ const edits=validateTableEdits(snap,complete.edits)
+ assert.equal(applyTableEdits(edits),snap.targets.length)
+ assert.equal(root.querySelectorAll('td')[1].textContent,'개발팀')
+ assert.equal(root.querySelectorAll('td')[2].textContent,'테스트 작성자')
+ assert.equal(root.querySelectorAll('table')[1].rows[0].cells[0].rowSpan,2)
+})
+test('A pending preview cannot replace an edited or detached cell',()=>{
+ const root=paper(['작성일','부서','담당자','업무 내용'])
+ const snap=captureLabeledForm(root),completed=completeDraft(snap,[],[],{mode:'sample',today})
+ const edits=validateTableEdits(snap,completed.edits)
+ root.querySelectorAll('td')[0].textContent='나중에 수정한 값'
+ root.querySelectorAll('td')[1].remove()
+ assert.equal(applyTableEdits(edits),2)
+ assert.match(root.textContent,/나중에 수정한 값/)
 })
