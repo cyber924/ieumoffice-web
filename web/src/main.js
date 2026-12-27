@@ -5,7 +5,9 @@ import {convertLegacyHwp,openNativeHwp,validateWordFile,saveWordNative} from './
 import {AI_MODELS,validModel,loadModelPreferences} from './ai-models.js'
 import {inspectDocument,compareDocumentText} from './document-review.js'
 import {selectedEdits,canRestoreAI} from './ai-review.js'
-import {DEFAULT_TEMPLATES,cleanTemplate,filterTemplates,ADMIN_EMAIL} from './template-library.js'
+import {cleanTemplate,filterTemplates,ADMIN_EMAIL} from './template-library.js'
+import {PROFESSIONAL_LIBRARY,renderProfessionalTemplate,captureProfessionalTemplate,professionalPrompt,proposeProfessionalValues,completeProfessionalDraft} from './professional-templates.js'
+import './professional-templates.css'
 import {markdownToDocumentHtml} from './document-markdown.js'
 import {exportHwpx} from './hwpx-export.js'
 import {ensureHwpxTableBorders} from './hwpx-borders.js'
@@ -70,6 +72,9 @@ function refreshDocumentMap(){
   const mapped=annotateCoordinates(paper,{show:showCoordinates,highlight:showBlankTargets})
   const info=$('coordinateInfo')
   if(info)info.textContent='표 '+mapped.tables.length+'개 · 빈 셀 '+mapped.blankCells.length+'개'
+  const form=captureProfessionalTemplate(paper),context=$('professionalTemplateContext')
+  if(context){context.hidden=!form; $('professionalTemplateName').textContent=form?form.title+' · 빈 입력 영역 '+form.targets.length+'개':'';$('professionalAutoFill').disabled=!form?.targets.length}
+
 }
 function scheduleDocumentMap(){
   clearTimeout(mapTimer)
@@ -272,26 +277,28 @@ $('printDoc').onclick=()=>window.print()
 function openModal(html){$('modal').classList.remove('wide-modal');$('modalContent').innerHTML=html;$('modal').showModal()}
 $('closeModal').onclick=()=>$('modal').close()
 function showTemplateLibrary(){
- openModal('<h2>문서 양식 선택</h2><p>양식을 미리 보고 새 문서에 적용하세요. 기존 파일은 원본을 보관해 주세요.</p><div class="template-controls"><input id="templateSearch" class="field" type="search" placeholder="양식 이름 또는 항목 검색"><select id="templateCategory" class="field"><option value="">모든 분야</option></select><button id="templateFavorites" type="button">☆ 즐겨찾기</button><button id="recommendTemplates" type="button">AI 양식 추천</button></div><p id="templateStatus">양식 불러오는 중…</p><div class="template-cards" id="templateList"></div><div class="pagination" id="templatePages"></div>')
+ openModal('<h2>문서 양식 선택</h2><p>양식을 미리 보고 새 문서에 적용하세요. 기존 파일은 원본을 보관해 주세요.</p><div class="template-controls"><input id="templateSearch" class="field" type="search" placeholder="양식 이름 또는 항목 검색"><select id="templateCategory" class="field"><option value="">모든 분야</option></select><button id="templateFavorites" type="button">☆ 즐겨찾기</button><button id="recommendTemplates" type="button">AI 양식 추천</button></div><p id="templateStatus">양식 불러오는 중…</p><div class="template-cards professional-template-cards" id="templateList"></div><div class="pagination" id="templatePages"></div>')
  $('modal').classList.add('wide-modal')
  const host=$('templateList'),status=$('templateStatus'),search=$('templateSearch'),category=$('templateCategory'),favBtn=$('templateFavorites'),recommend=$('recommendTemplates'),pages=$('templatePages')
  const admin=user()?.email?.toLowerCase()===ADMIN_EMAIL
- let items=DEFAULT_TEMPLATES.map(t=>({...t,id:null})),favorites=new Set(),onlyFavorites=false,page=1
+ let items=PROFESSIONAL_LIBRARY.map(t=>({...t,id:null})),favorites=new Set(),onlyFavorites=false,page=1
  const el=(tag,text)=>{const n=document.createElement(tag);if(text)n.textContent=text;return n}
  const button=(text,cb)=>{const b=el('button',text);b.type='button';b.onclick=cb;return b}
  const apply=t=>{
   if(dirty&&!confirm('현재 문서를 새 양식으로 교체할까요? 저장하지 않은 변경 내용은 사라질 수 있습니다.'))return
-  state=null;cloudId=null;referenceDocuments=[];referenceSnapshot=[];paper.replaceChildren()
-  const title=el('h1',t.title),table=el('table'),body=el('tbody')
-  for(const field of t.fields){const tr=el('tr'),th=el('th',field),td=el('td');td.append(el('br'));tr.append(th,td);body.append(tr)}
-  table.append(body);paper.append(title,table,el('p'));$('filename').value=t.title;activeRememberedTemplate=null;updateMode();markDirty();refreshDocumentMap();$('modal').close()
+  state=null;cloudId=null;referenceDocuments=[];referenceSnapshot=[];paper.replaceChildren(renderProfessionalTemplate(t))
+  lastFocusedCell=null;aiUndoSnapshot=null;$('aiUndo').hidden=true;pendingTableSnapshot=null;pendingTableEdits=[];pendingProposal='';$('aiPreview').hidden=true
+  $('filename').value=t.title;activeRememberedTemplate=null;resetEditHistory();updateMode();markDirty();refreshDocumentMap();$('modal').close()
+  toast(t.title+' 양식 적용 · 마일로 자동작성에서 주제와 실제 정보를 입력하세요.')
  }
  const draw=()=>{
-  host.replaceChildren();pages.replaceChildren();const found=filterTemplates(items,category.value,search.value,favorites,onlyFavorites),total=Math.max(1,Math.ceil(found.length/8));page=Math.min(page,total)
-  for(const t of found.slice((page-1)*8,page*8)){
+  $('professionalFullPreview')?.remove();host.replaceChildren();pages.replaceChildren();const found=filterTemplates(items,category.value,search.value,favorites,onlyFavorites),total=Math.max(1,Math.ceil(found.length/6));page=Math.min(page,total)
+  for(const t of found.slice((page-1)*6,page*6)){
    const card=el('article');card.className='template-card';card.append(el('strong',t.title),el('small',t.category+' · '+(t.source||'기본')+' · '+t.fields.length+'개 항목'))
    const actions=el('div');actions.className='template-actions'
-   actions.append(button('미리보기',()=>{const modal=el('div');modal.className='template-preview';modal.append(el('strong',t.title),el('p',t.fields.join(' · ')),button('이 양식 사용',()=>apply(t)),button('닫기',()=>modal.remove()));card.append(modal)}),button('양식 사용',()=>apply(t)))
+   const preview=()=>{const existing=$('professionalFullPreview');if(existing)existing.remove();const full=el('section');full.id='professionalFullPreview';full.className='professional-full-preview';const bar=el('div');bar.className='professional-preview-bar';bar.append(el('strong',t.title+' · 실제 문서 미리보기'),button('이 양식 사용',()=>apply(t)),button('닫기',()=>full.remove()));const sheet=el('div');sheet.className='paper professional-preview-paper';sheet.append(renderProfessionalTemplate(t));full.append(bar,sheet);host.before(full);full.scrollIntoView({block:'nearest',behavior:'smooth'})}
+   const thumb=button('',preview);thumb.className='professional-template-thumb';thumb.setAttribute('aria-label',t.title+' 문서 미리보기');const miniature=el('div');miniature.className='paper professional-miniature';miniature.append(renderProfessionalTemplate(t));thumb.append(miniature);card.append(thumb)
+   actions.append(button('미리보기',preview),button('양식 사용',()=>apply(t)))
    if(t.id&&user()){const favorite=favorites.has(t.id);actions.append(button(favorite?'★ 즐겨찾기':'☆ 즐겨찾기',async()=>{try{await setTemplateFavorite(t.id,!favorite);if(favorite)favorites.delete(t.id);else favorites.add(t.id);draw()}catch(e){toast('즐겨찾기 저장 실패: '+e.message)}}))}
    if(admin&&t.id){actions.append(button('수정',async()=>{const title=prompt('양식 이름',t.title);if(title===null)return;const fields=prompt('항목을 쉼표로 구분해 입력하세요',t.fields.join(', '));if(fields===null)return;try{await saveSharedTemplate({...cleanTemplate({...t,title,fields:fields.split(',')}),id:t.id},{overwrite:true});await reload()}catch(e){toast('수정 실패: '+e.message)}}),button('삭제',async()=>{if(!confirm('이 공통 양식을 삭제할까요?'))return;try{await deleteSharedTemplate(t.id);await reload()}catch(e){toast('삭제 실패: '+e.message)}}))}
    card.append(actions);host.append(card)
@@ -300,7 +307,7 @@ function showTemplateLibrary(){
   const prev=button('이전',()=>{page--;draw()}),next=button('다음',()=>{page++;draw()});prev.disabled=page<=1;next.disabled=page>=total;pages.append(prev,el('span',page+' / '+total+' · '+found.length+'개'),next)
  }
  const categories=()=>{const prev=category.value;category.replaceChildren(new Option('모든 분야',''));for(const c of [...new Set(items.map(x=>x.category))].sort())category.append(new Option(c,c));category.value=[...category.options].some(o=>o.value===prev)?prev:''}
- const reload=async()=>{const saved=await listSharedTemplates();items=saved.length?saved:DEFAULT_TEMPLATES.map(t=>({...t,id:null}));categories();page=1;draw();status.textContent=saved.length?'공통 양식 '+items.length+'개 · DB 연결됨':'기본 양식 표시 · 관리자가 DB를 초기화하면 공통 저장됩니다.'}
+ const reload=async()=>{const saved=await listSharedTemplates();items=saved.length?saved:PROFESSIONAL_LIBRARY.map(t=>({...t,id:null}));categories();page=1;draw();status.textContent=saved.length?'공통 양식 '+items.length+'개 · DB 연결됨':'기본 양식 표시 · 관리자가 DB를 초기화하면 공통 저장됩니다.'}
  search.oninput=()=>{page=1;draw()};category.onchange=()=>{page=1;draw()};favBtn.onclick=()=>{onlyFavorites=!onlyFavorites;favBtn.textContent=onlyFavorites?'★ 즐겨찾기만':'☆ 즐겨찾기';page=1;draw()}
  recommend.hidden=!admin
  recommend.onclick=async()=>{
@@ -316,11 +323,16 @@ function showTemplateLibrary(){
   }catch(e){status.textContent='AI 양식 저장 실패: '+e.message}finally{recommend.disabled=false}
  }
  draw();(async()=>{try{
-  const present=await listSharedTemplates();if(admin&&!present.length){for(const t of DEFAULT_TEMPLATES)await saveSharedTemplate(t)}
+  const present=await listSharedTemplates();if(admin&&!present.length){for(const t of PROFESSIONAL_LIBRARY)await saveSharedTemplate(t)}
   await reload();if(user()){favorites=new Set(await listTemplateFavorites());draw()}
  }catch(e){status.textContent='DB 연결 실패 · 기본 양식을 표시합니다: '+e.message;draw()}})()
 }
 $('templates').onclick=showTemplateLibrary
+$('professionalAutoFill').onclick=()=>{
+ const form=captureProfessionalTemplate(paper);if(!form)return
+ $('aiPrompt').value=form.title+' 양식의 모든 빈 입력 영역을 전문적으로 자동작성해 줘.\n주제 및 요청: '
+ $('aiPrompt').focus();$('aiPrompt').setSelectionRange($('aiPrompt').value.length,$('aiPrompt').value.length)
+}
 function renderModelChoices(){
  const select=$('aiModelChoice')
  select.replaceChildren(new Option('서버 기본 모델 (기존 설정)',''),...AI_MODELS[selectedModel].map(([id,label])=>new Option(label,id)))
@@ -412,13 +424,14 @@ $('aiForm').onsubmit=async e=>{
   const newSkillDraft=Boolean(skill&&/새\s*문서|처음부터|본문\s*(?:작성|생성)/.test(prompt)&&!/(기존\s*표|빈칸|셀)/.test(prompt))
   const reviewOnly=skill?.id==='document-review'
   const forceBody=reviewOnly||sectionBody||newSkillDraft
-  const genericFormMode=!forceBody&&!crossTableRequest&&Boolean(labeledForm?.recognized && isSemanticFillIntent(prompt))
+  const professional=!state&&!forceBody&&isSemanticFillIntent(prompt)?captureProfessionalTemplate(paper):null
+  const genericFormMode=Boolean(professional)||(!forceBody&&!crossTableRequest&&Boolean(labeledForm?.recognized && isSemanticFillIntent(prompt)))
   const report=!forceBody&&!genericFormMode&&!crossTableRequest&&isReportFillRequest(prompt)?captureBusinessReport(paper):null
   const reportMode=Boolean(report?.recognized)
   const semanticMode=!forceBody&&!reportMode&&!genericFormMode&&isSemanticFillIntent(prompt)
   const tableIntent=!forceBody&&(genericFormMode||reportMode||semanticMode||/표|셀|양식|칸|작성자|작성일|제목|항목|빈칸|채워|기입|입력|반영/.test(prompt))
   refreshDocumentMap()
-  const snapshot=genericFormMode?labeledForm:(reportMode?report:(semanticMode?semanticSnapshot(paper,{prompt,maxTargets:96}):(tableIntent?captureTableTargets(paper,getCell(),{prompt,maxTargets:100}):null)))
+  const snapshot=genericFormMode?(professional||labeledForm):(reportMode?report:(semanticMode?semanticSnapshot(paper,{prompt,maxTargets:96}):(tableIntent?captureTableTargets(paper,getCell(),{prompt,maxTargets:100}):null)))
   if(skill&&snapshot?.targets&&snapshot.elements){snapshot.targets=snapshot.targets.filter(t=>!snapshot.elements.get(t.cellId)?.closest('[data-pdf-guidance="true"]'))}
   const requestedTableFill=tableIntent && snapshot?.targets.some(t=>!t.current)
   pendingTableSnapshot=requestedTableFill?snapshot:null
@@ -426,7 +439,7 @@ $('aiForm').onsubmit=async e=>{
   const today=reportToday()
   const identity=user()
   const reportProfile=(reportMode||genericFormMode||(crossTableRequest&&semanticMode&&labeledForm?.recognized))?readReportProfile(identity):null
-  const directEdits=requestedTableFill?(genericFormMode?proposeLabeledForm(snapshot,prompt,{today,profile:reportProfile}):(reportMode?proposeReportDefaults(snapshot,prompt,{today,profile:reportProfile}):inferTableValues(snapshot,prompt,{today}))):[]
+  const directEdits=requestedTableFill?(genericFormMode?(professional?proposeProfessionalValues(snapshot,prompt,{today,profile:reportProfile}):proposeLabeledForm(snapshot,prompt,{today,profile:reportProfile})):(reportMode?proposeReportDefaults(snapshot,prompt,{today,profile:reportProfile}):inferTableValues(snapshot,prompt,{today}))):[]
   if(requestedTableFill&&crossTableRequest&&semanticMode){
     const supplied=new Set(directEdits.map(e=>e.cellId))
     directEdits.push(...remapLabeledEdits(snapshot,labeledForm,prompt,{today,profile:reportProfile}).filter(e=>!supplied.has(e.cellId)))
@@ -434,6 +447,7 @@ $('aiForm').onsubmit=async e=>{
   const directFieldCount=directEdits.length
   const completionOptions={mode:requestFillMode,today,profile:reportProfile||{},prompt}
   addMessage('user',prompt)
+  if(professional&&!requestedTableFill){addMessage('assistant',''+professional.title+' 양식에는 비어 있는 AI 작성 영역이 없습니다. 기존 내용과 서명을 보호했습니다.');return}
   if(skill)addMessage('assistant','선택된 AI 스킬: '+skill.title+(activeSkill.guidance?' · PDF 작성요령 연결':'')+' · 실제 정보 우선')
   $('aiPrompt').value='';$('aiSend').disabled=true;$('aiStatus').textContent='AI 요청 중…'
   try{
@@ -450,7 +464,7 @@ $('aiForm').onsubmit=async e=>{
       return
     }
     if(genericFormMode&&requestedTableFill){
-      const chunks=splitSemanticBatches(snapshot.targets,20)
+      const chunks=splitSemanticBatches(professional?snapshot.targets.filter(t=>t.kind==='narrative'&&!directEdits.some(e=>e.cellId===t.cellId)):snapshot.targets,professional?8:20)
       const generated=[]
       const errors=[]
       for(let index=0;index<chunks.length;index++){
@@ -459,7 +473,7 @@ $('aiForm').onsubmit=async e=>{
           const response=await fetch('/api/ai',{method:'POST',
             headers:{'Content-Type':'application/json',Authorization:'Bearer '+authToken},
             body:JSON.stringify({
-              model:selectedModel,modelId:currentModelId(),mode:'labeled',skill:activeSkill,draftMode:requestFillMode,prompt:prompt+'\n오늘 날짜: '+today,selectedText,
+              model:selectedModel,modelId:currentModelId(),mode:'labeled',skill:activeSkill,draftMode:professional?'strict':requestFillMode,professionalTemplate:!!professional,prompt:professional?professionalPrompt(professional,prompt+'\n오늘 날짜: '+today):prompt+'\n오늘 날짜: '+today,selectedText,
               documentText:(paper.innerText.slice(0,14500)+'\n\n'+referenceText.slice(0,5500)+businessContext).slice(0,24000),
               providerKey:sessionKeys[selectedModel]||'',tableCells:chunks[index]
             })})
@@ -476,7 +490,7 @@ $('aiForm').onsubmit=async e=>{
         }catch(error){errors.push('묶음 '+(index+1)+': '+error.message)}
       }
       const directIds=new Set(directEdits.map(e=>e.cellId))
-      const completed=completeDraft(snapshot,directEdits,generated.filter(e=>!directIds.has(e.cellId)),completionOptions)
+      const completed=professional?completeProfessionalDraft(snapshot,directEdits,generated):completeDraft(snapshot,directEdits,generated.filter(e=>!directIds.has(e.cellId)),completionOptions)
       pendingTableEdits=validateTableEdits(snapshot,completed.edits)
       const sourceById=new Map(completed.edits.map(e=>[e.cellId,e.source]))
       for(const edit of pendingTableEdits)edit.source=sourceById.get(edit.cellId)||edit.source
@@ -490,11 +504,11 @@ $('aiForm').onsubmit=async e=>{
         (exampleCount?'\n\n예시값 '+exampleCount+'개는 실제 정보를 확인한 후 수정해 주세요.':'')+
         (missing.length?'\n\n추가 확인 필요 ('+missing.length+'개): '+missing.join(' · '):'')+
         (errors.length?'\n\nAI 요청 오류: '+errors.join(' / '):'')
-      $('aiApply').textContent='양식 '+pendingTableEdits.length+'개 셀 일괄 적용'
+      $('aiApply').textContent=(professional?professional.title+' ':'양식 ')+pendingTableEdits.length+'개 항목 일괄 적용'
       $('aiApply').disabled=pendingTableEdits.length===0
       $('aiPreview').hidden=false;showAIEditChoices()
-      addMessage('assistant','양식 '+snapshot.targets.length+'개 빈칸을 인식하고 '+pendingTableEdits.length+
-        '개 입력안을 준비했어. 예시값 '+exampleCount+'개는 실제 정보로 검토·수정해 줘. 기존 값과 표 구조는 유지하며 승인 시 한 번에 적용해.'+
+      addMessage('assistant',(professional?professional.title+' 전문 작성 · ':'양식 ')+snapshot.targets.length+'개 빈칸을 인식하고 '+pendingTableEdits.length+
+        '개 입력안을 준비했어. AI 초안 '+exampleCount+'개는 실제 정보로 검토·수정해 줘. 기존 값과 양식 구조는 유지하며 승인 시 한 번에 적용해.'+
         (missing.length?' 입력되지 않은 항목: '+missing.join(' · '):'')+(errors.length?' AI 요청 오류: '+errors.join(' / '):''))
       return
     }
@@ -622,7 +636,7 @@ function applyAIProposal(selectedOnly=false){
       pendingTableEdits=[];pendingTableSnapshot=null;pendingProposal='';$('aiPreview').hidden=true
       markDirty();refreshDocumentMap();captureAIUndo(before)
       if(reviewCount)setNotice('예시·AI 초안 '+reviewCount+'개가 포함된 문서입니다. 실제 제출·결재 전에 내용을 확인하세요.')
-      toast('표 '+applied+'개 셀을 적용했습니다.'+(applied<chosen.length?' 변경된 셀은 제외했습니다.':''))
+      toast(applied+'개 입력 영역을 적용했습니다.'+(applied<chosen.length?' 변경된 영역은 제외했습니다.':''))
     }else toast('표가 수정되어 적용하지 않았습니다. 다시 AI에게 요청하세요.')
     return
   }
