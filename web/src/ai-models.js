@@ -32,16 +32,12 @@ export const AI_MODELS = {
   ],
   "gemini": [
     [
-      "gemini-3.6-flash",
-      "Gemini 3.6 Flash"
+      "gemini-3.5-flash-lite",
+      "Gemini 3.5 Flash-Lite"
     ],
     [
       "gemini-3.5-flash",
       "Gemini 3.5 Flash"
-    ],
-    [
-      "gemini-3.5-flash-lite",
-      "Gemini 3.5 Flash-Lite"
     ],
     [
       "gemini-3.1-pro-preview",
@@ -70,14 +66,18 @@ export const AI_MODELS = {
     ]
   ]
 }
+// Keep previously saved Gemini selections compatible with the new text model.
+export function normalizeModel(provider,id){
+ return provider==='gemini' && (id==='gemini-3.6-flash'||id==='gemini-3.8-flash') ? 'gemini-3.5-flash-lite' : id
+}
 export function validModel(provider,id){
- return Object.hasOwn(AI_MODELS,provider) && typeof id==='string' && (id==='' || AI_MODELS[provider].some(([value])=>value===id))
+ return Object.hasOwn(AI_MODELS,provider) && typeof id==='string' && (id==='' || AI_MODELS[provider].some(([value])=>value===normalizeModel(provider,id)))
 }
 export function loadModelPreferences(storage){
  const out={gpt:'',gemini:'',claude:''}
  try{
   const saved=JSON.parse(storage.getItem('milo-ai-models-v1')||'{}')
-  for(const provider of Object.keys(out))if(validModel(provider,saved?.[provider]))out[provider]=saved[provider]
+  for(const provider of Object.keys(out))if(validModel(provider,saved?.[provider]))out[provider]=normalizeModel(provider,saved[provider])
  }catch{}
  return out
 }
